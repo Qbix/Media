@@ -185,5 +185,9 @@ Q.Media.WebRTC.livestreaming.PeerToPeerStreaming = function (tool) {
             })
 
             return broadcastingCon;
-        } 
+        }
+
+        function generateId() {
+            return Date.now().toString(36) + Math.random().toString(36).replace(/\./g, "");
+        }
 }
