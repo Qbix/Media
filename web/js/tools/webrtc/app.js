@@ -2675,6 +2675,34 @@ Q.Media.WebRTCRoomClient = function app(options){
                     const remote=lookup(p);
                     if(remote&&!source.previewOnly)rawTrackSubscribed({track,streams:[stream]},remote,source);
                 },
+                onTrackReplaced: function(p,source,oldTrack,newTrack,stream) {
+                    const remote=lookup(p);if(!remote||source.previewOnly)return false;
+                    const logical=remote.tracks.find(t=>t.mediaStreamTrack===oldTrack)||remote.tracks.find(t=>t.ringSource?.origin===source.origin&&t.ringSource?.source===source.source);
+                    if(!logical){rawTrackSubscribed({track:newTrack,streams:[stream||new MediaStream([newTrack])]},remote,source);return true;}
+                    const replacementStream=stream||new MediaStream([newTrack]),oldEl=logical.trackEl;
+                    const adopt=el=>{logical.mediaStreamTrack=newTrack;logical.stream=newTrack.kind==='audio'&&el?.srcObject?el.srcObject:replacementStream;logical.sid=source.source;logical.ringSource=source;if(el){logical.trackEl=el;if(newTrack.kind==='audio')remote.audioEl=el;}};
+                    if(!oldEl){adopt(null);return true;}
+                    if(newTrack.kind==='video'){
+                        // Decode the replacement offscreen while the existing
+                        // element keeps rendering the old route. The shared
+                        // stream contains both tracks until DirectedTransport
+                        // retires the old one after the overlap window.
+                        const probe=document.createElement('video');probe.muted=true;probe.autoplay=true;probe.playsInline=true;probe.srcObject=new MediaStream([newTrack]);
+                        Object.assign(probe.style,{position:'fixed',width:'1px',height:'1px',left:'-10000px',top:'-10000px',opacity:'0',pointerEvents:'none'});document.body.appendChild(probe);
+                        return new Promise((resolve,reject)=>{let done=false;const clean=()=>{clearTimeout(timer);try{probe.pause();probe.srcObject=null;probe.remove();}catch(_){}};
+                            const finish=()=>{if(done)return;done=true;clean();if(newTrack.readyState!=='live')return reject(Error('Replacement video ended before handoff'));if(oldEl.srcObject!==replacementStream)oldEl.srcObject=replacementStream;adopt(oldEl);Promise.resolve(oldEl.play()).catch(()=>{});resolve(true);};
+                            const fail=err=>{if(done)return;done=true;clean();reject(err instanceof Error?err:Error('Replacement video could not play'));};
+                            const timer=setTimeout(()=>fail(Error('Replacement video produced no decoded frame')),1500);
+                            if(typeof probe.requestVideoFrameCallback==='function')probe.requestVideoFrameCallback(finish);else probe.addEventListener('loadeddata',finish,{once:true});Promise.resolve(probe.play()).catch(fail);});
+                    }
+                    // Prepare a second audio element and fade only after it is
+                    // playing. The old element remains audible until then.
+                    const next=document.createElement('audio'),audioStream=new MediaStream([newTrack]);next.autoplay=true;next.playsInline=true;next.srcObject=audioStream;next.volume=0;next.muted=oldEl.muted;document.body.appendChild(next);
+                    const sink=oldEl.sinkId&&typeof next.setSinkId==='function'?next.setSinkId(oldEl.sinkId).catch(()=>{}):Promise.resolve();
+                    return sink.then(()=>next.play()).catch(err=>{next.srcObject=null;next.remove();throw err;}).then(()=>new Promise((resolve,reject)=>{
+                        const steps=8,start=Number.isFinite(oldEl.volume)?oldEl.volume:1,interval=10;let i=0;const timer=setInterval(()=>{if(newTrack.readyState!=='live'){clearInterval(timer);oldEl.volume=start;try{next.pause();next.srcObject=null;next.remove();}catch(_){}return reject(Error('Replacement audio ended before handoff'));}i++;const p=i/steps;oldEl.volume=start*(1-p);next.volume=start*p;if(i<steps)return;clearInterval(timer);adopt(next);try{oldEl.pause();oldEl.srcObject=null;oldEl.remove();}catch(_){}resolve(true);},interval);
+                    }));
+                },
                 onTrackRemoved: function(p,source,track) {
                     // Roster may already omit origin; find its logical Track by clone.
                     for(const remote of roomParticipants) {
@@ -4244,7 +4272,7 @@ Q.Media.WebRTCRoomClient = function app(options){
 
             socket.emit('Media/webrtc/joined', {
                 username:localParticipant.identity,
-                topology: options.topology, limitedProtocol: options.useCordovaPlugins || !Q.Media.WebRTC.LimitedTransport ? 0 : 4,
+                topology: options.topology, limitedProtocol: options.useCordovaPlugins || !Q.Media.WebRTC.LimitedTransport ? 0 : 5,
                 sid:socket.id,
                 room:options.roomName,
                 roomStartTime: options.roomStartTime,
@@ -6533,7 +6561,7 @@ Q.Media.WebRTCRoomClient = function app(options){
                 localParticipant.sid=socket.id;
                 socket.emit('Media/webrtc/joined', {
                     username:localParticipant.identity, 
-                    topology: options.topology, limitedProtocol: options.useCordovaPlugins || !Q.Media.WebRTC.LimitedTransport ? 0 : 4,
+                    topology: options.topology, limitedProtocol: options.useCordovaPlugins || !Q.Media.WebRTC.LimitedTransport ? 0 : 5,
                     sid:socket.id, 
                     oldSids:localParticipant.oldSids, 
                     room:options.roomName, 

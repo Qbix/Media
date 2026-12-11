@@ -7,9 +7,9 @@ const micQueue = require('./limitedMicQueue');
 const hooks = require('./limitedAllocatorHooks');
 // Shadow by default; explicit test admission may supply a topology emitter. Never mutates allocator state.
 class LimitedShadow {
-    constructor(room, {report=()=>{}, intervalMs=250, now=Date.now, start=true, emit=()=>{}, treeFanout=0, transitionVideoSlots=0}={}) {
+    constructor(room, {report=()=>{}, intervalMs=250, now=Date.now, start=true, emit=()=>{}, treeFanout=0, transitionVideoSlots=0, prewarmMs=10000}={}) {
         this.room=room; this.report=report; this.members=new Map(); this.last=null; this.closed=false;
-        this.topology=new LimitedTopology({emit, now, audioLimit:room.limits.audio, videoLimit:room.limits.video,screenLimit:require('./limitedAtomic').get(room)?.screens.limit??0,treeFanout,transitionVideoSlots});
+        this.topology=new LimitedTopology({emit, now, audioLimit:room.limits.audio, videoLimit:room.limits.video,screenLimit:require('./limitedAtomic').get(room)?.screens.limit??0,treeFanout,transitionVideoSlots,prewarmMs});
         this.bridge=new LimitedAllocatorBridge(this.topology);
         this.start=start;this.handoffTimer=null;
         this.unsubscribe=start?hooks.subscribe(room,()=>this.sample()):null;
@@ -82,7 +82,7 @@ class LimitedShadow {
 function attach(room,sid,access,report,options={}) {
     if(!room?.limits?.active)return null;
     let shadow=rooms.get(room);
-    if(!shadow){shadow=new LimitedShadow(room,{report,emit:options.emit,treeFanout:options.treeFanout,transitionVideoSlots:options.transitionVideoSlots});rooms.set(room,shadow);}
+    if(!shadow){shadow=new LimitedShadow(room,{report,emit:options.emit,treeFanout:options.treeFanout,transitionVideoSlots:options.transitionVideoSlots,prewarmMs:options.prewarmMs});rooms.set(room,shadow);}
     if(!shadow.add(sid,access,options.identity)){if(!shadow.members.size)shadow.close();return null;}
     return shadow;
 }

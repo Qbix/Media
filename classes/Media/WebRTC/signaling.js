@@ -57,6 +57,7 @@ module.exports = function(socket, io, expressApp) {
                                 identity:{username:socket.username,info:socket.info},
                                 treeFanout: inConfiguredRooms('limitedDirectRooms') ? 0 : 3,
                                 transitionVideoSlots: inConfiguredRooms('limitedPreviewRooms') ? Math.min(1,limitsInfo.video) : 0,
+                                prewarmMs: Q.Config.get(['Media','webrtc','limitedStagePrewarmMs'],10000),
                                 emit:(sid,event,payload)=>webrtcNamespace.to(sid).emit(event,payload)
                             });
                         if (!limitedShadow) return rejectTopology('Limited allocator unavailable');
@@ -133,7 +134,7 @@ module.exports = function(socket, io, expressApp) {
             const limitedRooms = Q.Config.get(['Media','webrtc','limitedTestRooms'], []);
             const limited = Array.isArray(limitedRooms) && limitedRooms.includes(socketRoom);
             const limits = stream.getAttribute('limits', null);
-            if (limited && (!limits?.active || identity.limitedProtocol !== 4 || !['auto','limited'].includes(identity.topology))) return rejectTopology('Limited test room requires active limits and compatible client');
+            if (limited && (!limits?.active || identity.limitedProtocol !== 5 || !['auto','limited'].includes(identity.topology))) return rejectTopology('Limited test room requires active limits and compatible client');
             topology = limited ? 'limited' : 'mesh';
             socket.limitedAtomic = limited;
             if(limited){socket.limitedScreenLimit=limits.screen;if(socket.limitedScreenLimit!=null&&(!Number.isSafeInteger(socket.limitedScreenLimit)||socket.limitedScreenLimit<0))return rejectTopology('Invalid screen slot budget');}
@@ -241,6 +242,7 @@ module.exports = function(socket, io, expressApp) {
     socket.on('Media/webrtc/limitedEdgeFailed', m => {if(admitted && topology==='limited')limitedShadow?.topology.failed(socket.id,m);});
     socket.on('Media/webrtc/limitedRelayStats', m => {if(admitted && topology==='limited')limitedShadow?.topology.relayStats(socket.id,m);});
     socket.on('Media/webrtc/limitedConsent', m => {if(admitted && topology==='limited')limitedShadow?.topology.consent(socket.id,m);});
+    socket.on('Media/webrtc/limitedRouteCommitted', m => {if(admitted && topology==='limited')limitedShadow?.topology.commitRoute(socket.id,m);});
 
     socket.on('Media/webrtc/putInWaitingRoom', function(message) {
         log('putInWaitingRoom', message);

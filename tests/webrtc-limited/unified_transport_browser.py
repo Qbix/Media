@@ -31,14 +31,15 @@ with sync_playwright() as p:
         }
         async addIceCandidate(){}close(){this.connectionState='closed';for(const r of this.remote.values())r.receiver.track.stop?.();pcs.delete(this.id);}
       }
-      if(!live)window.RTCPeerConnection=PC;window.clients={};window.errors=[];window.requests=[];window.deliveries=[];window.sourceTracks=[];window.signalCount=0;window.candidateCount=0;
+      if(!live)window.RTCPeerConnection=PC;window.clients={};window.errors=[];window.requests=[];window.deliveries=[];window.sourceTracks=[];window.signalCount=0;window.candidateCount=0;window.holdCandidates=false;window.heldSignals=[];window.routeCommits=[];window.switches=[];window.gaps=[];window.watchContinuity=false;
       window.makeVideo=(color)=>{const c=document.createElement('canvas');c.width=160;c.height=90;const ctx=c.getContext('2d');let i=0;setInterval(()=>{ctx.fillStyle=color;ctx.fillRect(0,0,160,90);ctx.fillStyle='white';ctx.fillRect(i++%140,0,10,10);},80);const stream=c.captureStream(10);sourceTracks.push(...stream.getTracks());return stream;};
       const audio=new AudioContext();window.audio=audio;const makeAudio=()=>{const o=audio.createOscillator(),dest=audio.createMediaStreamDestination();o.connect(dest);o.start();sourceTracks.push(...dest.stream.getTracks());return dest.stream;};
       window.addClient=sid=>{const c=clients[sid]={videos:new Map(),tracks:new Map()};c.t=new Q.Media.WebRTC.LimitedTransport({selfSid:()=>sid,pcConfig:{iceServers:[]},socket:{emit(name,m){
-        if(name.endsWith('/signalling')){signalCount++;if(m.type==='candidate')candidateCount++;const target=clients[m.targetSid];const e=window.snapshot.edges.find(e=>e.id===m.edgeId);if(!target||!e||m.incarnation!==snapshot.incarnation||!(e.from===sid&&e.to===m.targetSid||e.to===sid&&e.from===m.targetSid))return;setTimeout(()=>target.t.onSignal({...m,fromSid:sid}),0);}
+        if(name.endsWith('/signalling')){signalCount++;if(m.type==='candidate')candidateCount++;const target=clients[m.targetSid];const e=window.snapshot.edges.find(e=>e.id===m.edgeId);if(!target||!e||m.incarnation!==snapshot.incarnation||!(e.from===sid&&e.to===m.targetSid||e.to===sid&&e.from===m.targetSid))return;const deliver=()=>target.t.onSignal({...m,fromSid:sid});if(holdCandidates&&m.type==='offer'&&e.candidateOrigins?.length)heldSignals.push(deliver);else setTimeout(deliver,0);}
         if(name.endsWith('/limitedScreenRequest'))requests.push({sid,...m});
         if(name.endsWith('/limitedData'))for(const [target,x] of Object.entries(clients))if(target!==sid&&(!m.target||m.target===x.t.selfMember()))x.t.onData({...m,origin:c.t.selfMember()});
-      }},rosterChanged(){},onTrack(p,m,t,s){const k=p.sid+':'+m.purpose;c.tracks.set(k,t);if(m.kind==='video'){const v=document.createElement('video');v.muted=true;v.autoplay=true;v.srcObject=s;document.querySelector('main').append(v);v.play().catch(()=>{});c.videos.get(k)?.remove();c.videos.set(k,v);}},onTrackRemoved(p,m,t){if(p){const k=p.sid+':'+m.purpose;if(c.tracks.get(k)===t){c.tracks.delete(k);c.videos.get(k)?.remove();c.videos.delete(k);}}},onReady(){},onRoutable(){},onData(p,m){deliveries.push([sid,p.sid,m.type]);},onError(e){errors.push(sid+':'+String(e));}});
+        if(name.endsWith('/limitedRouteCommitted'))routeCommits.push({sid,...m});
+      }},rosterChanged(){},onTrack(p,m,t,s){const k=p.sid+':'+m.purpose;c.tracks.set(k,t);if(m.kind==='video'){const v=document.createElement('video');v.muted=true;v.autoplay=true;v.srcObject=s;document.querySelector('main').append(v);v.play().catch(()=>{});c.videos.get(k)?.remove();c.videos.set(k,v);}},onTrackReplaced(p,m,oldTrack,newTrack,stream){const k=p.sid+':'+m.purpose;if(c.tracks.get(k)!==oldTrack&&watchContinuity)gaps.push([sid,k,'wrong-old']);const switched=()=>{c.tracks.set(k,newTrack);switches.push([sid,k,oldTrack.id,newTrack.id]);};if(m.kind!=='video'){switched();return true;}const v=c.videos.get(k);if(!v){switched();return true;}const probe=document.createElement('video');probe.muted=true;probe.autoplay=true;probe.srcObject=new MediaStream([newTrack]);document.querySelector('main').append(probe);return new Promise((resolve,reject)=>{let done=false;const finish=()=>{if(done)return;done=true;clearTimeout(timer);probe.srcObject=null;probe.remove();if(v.srcObject!==stream)v.srcObject=stream;switched();resolve(true);};const fail=e=>{if(done)return;done=true;clearTimeout(timer);probe.srcObject=null;probe.remove();reject(e);};const timer=setTimeout(()=>fail(Error('no decoded replacement frame')),1500);if(probe.requestVideoFrameCallback)probe.requestVideoFrameCallback(finish);else probe.addEventListener('loadeddata',finish,{once:true});probe.play().catch(fail);});},onTrackRemoved(p,m,t){if(p){const k=p.sid+':'+m.purpose;if(c.tracks.get(k)===t){if(watchContinuity)gaps.push([sid,k,'removed-selected']);c.tracks.delete(k);c.videos.get(k)?.remove();c.videos.delete(k);}}},onReady(){},onRoutable(){},onData(p,m){deliveries.push([sid,p.sid,m.type]);},onError(e){errors.push(sid+':'+String(e));}});
         if(['A','F','G'].includes(sid)){const s=makeAudio();c.t.publishTracks([{mediaStreamTrack:s.getAudioTracks()[0],stream:s}]);}
         if(sid==='B'){const s=makeVideo('red');c.t.publishTracks([{mediaStreamTrack:s.getVideoTracks()[0],stream:s}]);}
       };
@@ -46,8 +47,10 @@ with sync_playwright() as p:
       window.startScreens=()=>{for(const [sid,color] of [['B','blue'],['F','green']])clients[sid].t.startScreen(()=>makeVideo(color),()=>{},e=>errors.push(String(e)));};
       window.grantScreens=()=>{for(const r of requests)clients[r.sid].t.onScreenStatus({requestId:r.requestId,state:'granted',generation:'screen-'+r.sid.toLowerCase()});};
       window.allReady=()=>Object.values(clients).every(c=>[...c.t.edges.values()].every(e=>e.ready));
+      window.releaseCandidates=()=>{holdCandidates=false;for(const deliver of heldSignals.splice(0))setTimeout(deliver,0);};
       window.delivered=(sid,purpose)=>Object.entries(clients).every(([k,c])=>k===sid||(purpose==='mic'?c.tracks.has(sid+':mic'):c.videos.get(sid+':'+purpose)?.videoWidth>0));
       window.absent=(sid,purpose)=>Object.values(clients).every(c=>!c.tracks.has(sid+':'+purpose));
+      window.selectedIds=sid=>Object.fromEntries([...clients[sid].t.received].map(([k,s])=>[k,s.track.id]));
       const pcIds=new WeakMap();let serial=0;window.connectionIds=()=>Object.fromEntries(Object.entries(clients).flatMap(([sid,c])=>[...c.t.edges].map(([id,e])=>{if(!pcIds.has(e.pc))pcIds.set(e.pc,++serial);return [sid+':'+id,pcIds.get(e.pc)];})));
     }''',live)
     for f in ['BroadcastTracks','DirectedTransport','LimitedTransport']:
@@ -62,15 +65,23 @@ with sync_playwright() as p:
     initial=page.evaluate('connectionIds()');assert page.evaluate('absent("G","mic")')
     # Mute a relay's display clone, not the raw forwarded media.
     page.evaluate('''()=>{const c=Object.values(clients).find(c=>[...c.t.edges.values()].some(e=>[...e.senders.values()].some(s=>s.meta.purpose==='camera'&&s.meta.origin!==c.t.selfMember())));const s=[...c.t.received.values()].find(s=>s.meta.purpose==='camera');s.display.enabled=false;if(!s.track.enabled)throw Error('Display mute affected relay');}''')
-    apply(1);wait('allReady() && delivered("A","mic") && delivered("F","mic") && delivered("B","camera") && delivered("B","screen") && delivered("F","screen")');assert page.evaluate('absent("G","mic")')
+    before=page.evaluate('selectedIds("G")');page.evaluate('holdCandidates=true;watchContinuity=true');apply(1)
+    wait(f'heldSignals.length>={len(phases[1]["snapshot"]["routeTransitions"])}')
+    assert page.evaluate('selectedIds("G")')==before
+    assert page.evaluate('switches.length')==0
+    assert page.evaluate('gaps')==[]
+    page.evaluate('releaseCandidates()')
+    wait(f'allReady() && routeCommits.length>={len(phases[1]["snapshot"]["routeTransitions"])} && delivered("A","mic") && delivered("F","mic") && delivered("B","camera") && delivered("B","screen") && delivered("F","screen")')
+    assert page.evaluate('absent("G","mic")');assert page.evaluate('switches.filter(x=>x[0]==="G").length')>=len(phases[1]['snapshot']['routeTransitions']);assert page.evaluate('gaps')==[]
     warm=page.evaluate('connectionIds()');backbone=set(phases[0]['backbone']);assert all(warm[k]==v for k,v in initial.items() if k.split(':',1)[1] in backbone)
-    apply(2);wait('allReady() && absent("A","mic") && delivered("G","mic") && delivered("F","mic") && delivered("B","camera") && delivered("B","screen") && delivered("F","screen")')
+    apply(2);wait('allReady()');assert page.evaluate('gaps')==[];page.evaluate('watchContinuity=false')
+    apply(3);wait('allReady() && absent("A","mic") && delivered("G","mic") && delivered("F","mic") && delivered("B","camera") && delivered("B","screen") && delivered("F","screen")')
     after=page.evaluate('connectionIds()');assert all(after[k]==v for k,v in initial.items() if k.split(':',1)[1] in backbone)
-    for i in [3,4,5]:
+    for i in [4,5,6]:
         apply(i);wait('allReady() && delivered("G","mic") && delivered("F","mic") && delivered("B","camera") && delivered("B","screen") && delivered("F","screen")')
-    apply(6);wait('allReady() && absent("F","screen") && delivered("F","mic") && delivered("B","screen") && delivered("B","camera")')
+    apply(7);wait('allReady() && absent("F","screen") && delivered("F","mic") && delivered("B","screen") && delivered("B","camera")')
     page.evaluate('clients.I.t.send({type:"private"},clients.B.t.selfMember());clients.H.t.send({type:"all"})');assert page.evaluate('deliveries.filter(x=>x[2]==="private")')==[['B','I','private']]
     assert page.evaluate('deliveries.filter(x=>x[2]==="all").length')==7
     assert page.evaluate('errors')==[]
     page.evaluate('Object.values(clients).forEach(c=>c.t.close());sourceTracks.forEach(t=>t.stop());audio.close()');browser.close()
-print(('PASS LIVE ICE/DTLS: ' if live else 'PASS simulated RTC links: ')+'unified browser pipeline: server-planned tree, eight participants, two mics, camera + two screens, direct prewarm, unchanged backbone PCs, handoff, link failure, departure, join, screen-only stop and data routing; real Chromium tracks and video rendering')
+print(('PASS LIVE ICE/DTLS: ' if live else 'PASS simulated RTC links: ')+'unified browser pipeline: delayed direct candidate retained every old selected track, decoded-frame make-before-break switches committed with zero logical gaps; server-planned tree, eight participants, two mics, camera + two screens, unchanged backbone PCs, handoff, link failure, departure, join, screen-only stop and data routing')

@@ -5,13 +5,16 @@
 })(typeof window!=='undefined'?window:globalThis,function(DirectedTransport,BroadcastTracks){
     'use strict';
     class LimitedTransport extends DirectedTransport {
-        constructor(o){super(o);this.grants=new Map();this.previews=new Set();this.snapshot=null;this.previewTrack=null;this.screenGenerations=new Map();this.screenCapture=null;this.screenSequence=0;this.screenStatus=null;this.slotRequests=new Map();this.relayTimer=null;this.relayMeasuring=false;}
+        constructor(o){super(o);this.grants=new Map();this.previews=new Set();this.snapshot=null;this.previewTrack=null;this.screenGenerations=new Map();this.screenCapture=null;this.screenSequence=0;this.screenStatus=null;this.slotRequests=new Map();this.relayTimer=null;this.relayMeasuring=false;this.routeTransitions=new Map();this.routeCommitTimers=new Map();this.committingRoutes=new Set();}
         applyTopology(s){
             if(this.closed||!s||!Array.isArray(s.grants)||!Array.isArray(s.roster)||!Array.isArray(s.edges)||!Array.isArray(s.pending)||!Array.isArray(s.probes)||!Number.isSafeInteger(s.revision)||s.revision<=this.revision||(this.incarnation&&s.incarnation!==this.incarnation))return;
             this.screenGenerations=new Map(s.grants.filter(g=>g.kinds.includes('screen')).map(g=>[g.sid,g.screenGeneration]));
             this.previews=new Set(s.previews||[]);this.grants=new Map(s.grants.map(g=>[g.sid,new Set(g.kinds)]));
+            this.routeTransitions=new Map((s.routeTransitions||[]).filter(r=>r&&typeof r.id==='string').map(r=>[r.id,r]));
+            for(const [id,timer] of [...this.routeCommitTimers])if(!this.routeTransitions.has(id)){clearTimeout(timer);this.routeCommitTimers.delete(id);this.committingRoutes.delete(id);}
+            for(const id of [...this.committingRoutes])if(!this.routeTransitions.has(id))this.committingRoutes.delete(id);
             // Update route authorization before applying incoming manifests on retained edges.
-            for(const spec of s.edges){const e=this.edges.get(spec.id);if(e)e.origins=spec.origins;}
+            for(const spec of s.edges){const e=this.edges.get(spec.id);if(e){e.origins=spec.origins;e.candidateOrigins=spec.candidateOrigins;}}
             if(this.previewTrack&&!this.canPreview())this.withdrawPreview();
             this.snapshot=s;super.applyTopology(s);this.syncScreen();this.watchRelay();this.o.onTransitions?.(s);
         }
@@ -22,7 +25,31 @@
             if(m.purpose==='screen')return m.previewOnly!==true&&typeof m.screenGeneration==='string'&&this.screenGenerations.get(p.sid)===m.screenGeneration;
             return m.previewOnly===true ? m.purpose==='camera'&&this.previews.has(p.sid)&&!this.grants.get(p.sid)?.has('video') : !!this.grants.get(p.sid)?.has(m.kind);
         }
-        routeAllows(e,origin){return Array.isArray(e.origins)?e.origins.includes(origin):this.member(e.from)?.memberId===origin;}
+        routeCandidate(e,origin){return Array.isArray(e?.candidateOrigins)?e.candidateOrigins.find(x=>x?.origin===origin):null;}
+        routeRole(e,origin){return Array.isArray(e?.origins)&&e.origins.includes(origin)?'primary':this.routeCandidate(e,origin)?'candidate':null;}
+        routeAllows(e,origin){return !!this.routeRole(e,origin)||(e&&!Array.isArray(e.origins)&&this.member(e.from)?.memberId===origin);}
+        onSourceUsable(k,s){
+            // Either side may become usable first. Reconsider every decoded
+            // candidate for this logical source whenever its primary arrives.
+            for(const source of this.inbound.get(k)?.values()||[]){const candidate=source.usable&&this.routeCandidate(this.edges.get(source.edgeId),source.meta.origin);if(!candidate||!this.routeTransitions.has(candidate.transitionId)||this.committingRoutes.has(candidate.transitionId))continue;
+                clearTimeout(this.routeCommitTimers.get(candidate.transitionId));this.routeCommitTimers.set(candidate.transitionId,setTimeout(()=>this.commitCandidate(candidate.transitionId),50));}
+        }
+        commitCandidate(id){
+            this.routeCommitTimers.delete(id);const t=this.routeTransitions.get(id);if(!t||this.committingRoutes.has(id))return;
+            const selected=[...this.received].filter(([,s])=>s.meta.origin===t.origin);if(!selected.length)return;
+            const replacements=[];
+            for(const [k,current] of selected){const candidate=this.inbound.get(k)?.get(t.candidateEdgeId);if(!candidate?.usable||candidate.track.readyState!=='live')return;replacements.push([k,current,candidate]);}
+            this.committingRoutes.add(id);
+            Promise.all(replacements.map(([k,current,candidate])=>current===candidate?true:this.selectSource(k,candidate))).then(results=>{
+                if(results.some(ok=>ok!==true)){this.committingRoutes.delete(id);return;}
+                const current=this.routeTransitions.get(id),edge=this.edges.get(t.candidateEdgeId);
+                if(!this.closed&&current&&current.origin===t.origin&&this.routeCandidate(edge,t.origin)?.transitionId===id){this.emit('limitedRouteCommitted',{transitionId:id,edgeId:t.candidateEdgeId,origin:t.origin});
+                    // Socket.IO is ordered, but the commit has no application
+                    // acknowledgement. Retry idempotently until a snapshot
+                    // removes the transition.
+                    if(this.routeTransitions.has(id))this.routeCommitTimers.set(id,setTimeout(()=>{this.routeCommitTimers.delete(id);this.committingRoutes.delete(id);this.commitCandidate(id);},1000));}
+            }).catch(err=>{this.committingRoutes.delete(id);this.o.onError(err);});
+        }
         applyManifest(e){
             if(!e.manifest)return super.applyManifest(e);
             const original=e.manifest,seen=new Set();
@@ -125,7 +152,7 @@
         canRoute(id){return !this.closed&&!!this.memberById(id);}
         send(body,target=null){if(!this.closed&&this.selfMember())this.emit('limitedData',{body,target});}
         onData(m){if(!this.closed&&m?.incarnation===this.incarnation&&m.body&&typeof m.body.type==='string'){const p=this.memberById(m.origin);if(p&&p.sid!==this.self())this.o.onData(p,m.body);}}
-        close(){clearInterval(this.relayTimer);this.relayTimer=null;for(const pending of [...this.slotRequests.values()])pending.finish(null);this.stopScreen(false);this.withdrawPreview();super.close();this.snapshot=null;}
+        close(){clearInterval(this.relayTimer);this.relayTimer=null;for(const timer of this.routeCommitTimers.values())clearTimeout(timer);this.routeCommitTimers.clear();this.routeTransitions.clear();this.committingRoutes.clear();for(const pending of [...this.slotRequests.values()])pending.finish(null);this.stopScreen(false);this.withdrawPreview();super.close();this.snapshot=null;}
     }
     return LimitedTransport;
 });

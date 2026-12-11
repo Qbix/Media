@@ -1,19 +1,21 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const tree=require('./limitedTree');
-const {updateRelay}=require('./WebcastTree');
+const {key,updateRelay}=require('./WebcastTree');
 const prefix='Media/webrtc/';
 // Only trusted server-side slot allocation code may call setState. Never
 // derive grants from client media-enabled notifications or queue estimates.
 class LimitedTopology {
-    constructor({emit, now=Date.now, prewarmMs=7000, maxMembers=20, audioLimit, videoLimit, screenLimit=0, transitionVideoSlots=0, treeFanout=0}) {
+    constructor({emit, now=Date.now, prewarmMs=10000, maxMembers=20, audioLimit, videoLimit, screenLimit=0, transitionVideoSlots=0, treeFanout=0}) {
         if(!Number.isSafeInteger(audioLimit)||audioLimit<0||!Number.isSafeInteger(videoLimit)||videoLimit<0)throw Error('Explicit finite media budgets required');
         if(!Number.isSafeInteger(screenLimit)||screenLimit<0)throw Error('Invalid screen budget');
         if(!Number.isSafeInteger(transitionVideoSlots)||transitionVideoSlots<0||transitionVideoSlots>videoLimit)throw Error('Invalid preview budget');
         if(!Number.isSafeInteger(treeFanout)||treeFanout<0||treeFanout>4)throw Error('Invalid tree fanout');
+        if(!Number.isSafeInteger(prewarmMs)||prewarmMs<0||prewarmMs>60000)throw Error('Invalid stage prewarm');
         Object.assign(this,{emit,now,prewarmMs,maxMembers,audioLimit,videoLimit,screenLimit,transitionVideoSlots,treeFanout});
         this.failedLinks=new Map();this.distribution={};
         this.incarnation=randomUUID();this.revision=0;this.members=new Map();this.grants=new Map();this.screenGenerations=new Map();this.edges=new Map();this.reservations=[];this.previews=[];this.timer=null;this.closed=false;
+        this.routeTransitions=new Map();this.routeCommits=new Set();
     }
     join(p){if(this.closed||this.members.has(p.sid)||this.members.size>=this.maxMembers)return false;
         this.members.set(p.sid,{...p,memberId:randomUUID(),snapshotConsent:false,previewConsent:false});this.reconcile();return true;}
@@ -33,16 +35,48 @@ class LimitedTopology {
     reconcile(){if(this.closed)return;clearTimeout(this.timer);this.timer=null;
         const now=this.now();const warm=this.reservations.filter(r=>r.handoffAt-this.prewarmMs<=now && r.handoffAt+5000>now);
         this.previews=warm.filter(r=>r.kind==='video'&&this.members.get(r.incoming)?.previewConsent===true&&r.handoffAt>now).sort((a,b)=>a.handoffAt-b.handoffAt||a.id.localeCompare(b.id)).slice(0,this.transitionVideoSlots).map(r=>r.incoming);
-        const publishers=new Set([...this.effectiveGrants(now).keys(),...warm.map(r=>r.incoming)]);
+        const effective=this.effectiveGrants(now);
+        // Microphone requesters are receive-priority participants until the
+        // allocator grants them audio. Video/screen warming keeps its existing
+        // preview behavior; it never creates an audio publication grant.
+        const publishers=new Set([...effective.keys(),...warm.filter(r=>r.kind!=='audio').map(r=>r.incoming)]);
         for(const [key,at] of this.failedLinks)if(at<=now)this.failedLinks.delete(key);
-        const next=new Map();
-        const planned=tree.plan(this.members,publishers,this.treeFanout,(from,to)=>this.failedLinks.has(JSON.stringify([from,to])),this.distribution,now);
+        const next=new Map(),blocked=(from,to)=>this.failedLinks.has(JSON.stringify([from,to]));
+        const planned=tree.plan(this.members,publishers,this.treeFanout,blocked,this.distribution,now);
+        const transitions=new Map(),validCommits=new Set();
+        // Keep the normal tree path as the primary route while a direct route
+        // is prepared. A commit replaces only the incoming participant's last
+        // hop; descendants and the stable membership backbone do not move.
+        for(const r of warm.filter(r=>r.kind==='audio').sort((a,b)=>a.handoffAt-b.handoffAt||a.id.localeCompare(b.id))){
+            for(const root of effective.keys()){
+                if(root===r.incoming||blocked(root,r.incoming))continue;
+                const origin=this.members.get(root)?.memberId;if(!origin)continue;
+                const primary=[...planned.entries()].find(([,e])=>e.to===r.incoming&&e.origins.includes(origin));
+                if(!primary)continue;
+                const directKey=key(root,r.incoming);
+                if(primary[0]===directKey)continue;
+                const transitionId=r.id+':'+origin;validCommits.add(transitionId);
+                let direct=planned.get(directKey);
+                if(!direct)planned.set(directKey,direct={from:root,to:r.incoming,origins:[]});
+                if(this.routeCommits.has(transitionId)){
+                    primary[1].origins=primary[1].origins.filter(id=>id!==origin);
+                    if(!direct.origins.includes(origin))direct.origins.push(origin);
+                }else{
+                    if(!direct.candidateOrigins)direct.candidateOrigins=[];
+                    direct.candidateOrigins.push({origin,transitionId});
+                    transitions.set(transitionId,{id:transitionId,reservationId:r.id,incoming:r.incoming,outgoing:r.outgoing,origin,originSid:root,primaryKey:primary[0],candidateKey:directKey,handoffAt:r.handoffAt});
+                }
+            }
+        }
+        for(const id of [...this.routeCommits])if(!validCommits.has(id))this.routeCommits.delete(id);
         for(const [key,spec] of planned){
             const old=this.edges.get(key);
             // A changed origin set must be reflected even on a reused PC.
+            spec.origins.sort();if(spec.candidateOrigins)spec.candidateOrigins.sort((a,b)=>a.origin.localeCompare(b.origin)||a.transitionId.localeCompare(b.transitionId));
             next.set(key,{...spec,id:old?.id||randomUUID()});
         }
-        this.edges=next;this.revision++;
+        for(const t of transitions.values()){t.primaryEdgeId=next.get(t.primaryKey)?.id;t.candidateEdgeId=next.get(t.candidateKey)?.id;delete t.primaryKey;delete t.candidateKey;}
+        this.routeTransitions=transitions;this.edges=next;this.revision++;
         for(const sid of this.members.keys())this.snapshot(sid);
         const future=[...this.reservations.flatMap(r=>[r.handoffAt-this.prewarmMs,r.handoffAt,r.handoffAt+5000]),...this.failedLinks.values()].filter(t=>t>now);
         if(future.length){this.timer=setTimeout(()=>this.reconcile(),Math.min(...future)-now);this.timer.unref?.();}
@@ -56,7 +90,7 @@ class LimitedTopology {
     snapshot(sid){if(!this.members.has(sid))return;const now=this.now();this.emit(sid,prefix+'limitedTopology',{
         incarnation:this.incarnation,revision:this.revision,serverNow:now,roster:[...this.members.values()].map(({relayQuality,...p})=>p),
         edges:[...this.edges.values()],pending:[],probes:[],grants:[...this.effectiveGrants(now)].map(([sid,kinds])=>({sid,kinds,...(kinds.includes('screen')?{screenGeneration:this.screenGenerations.get(sid)}:{})})),
-        screenLimit:this.screenLimit,previewBudget:this.transitionVideoSlots,treeFanout:this.treeFanout,previews:this.previews.slice(),transitions:this.reservations.map(r=>({...r,prewarmAt:r.handoffAt-this.prewarmMs}))});}
+        screenLimit:this.screenLimit,previewBudget:this.transitionVideoSlots,treeFanout:this.treeFanout,previews:this.previews.slice(),transitions:this.reservations.map(r=>({...r,prewarmAt:r.handoffAt-this.prewarmMs})),routeTransitions:[...this.routeTransitions.values()]});}
     relayStats(sid,m){return !!(m&&m.incarnation===this.incarnation&&updateRelay(this.members.get(sid),m,this.now()));}
     consent(sid,m){
         const p=this.members.get(sid);
@@ -71,11 +105,17 @@ class LimitedTopology {
         if(!entry)return false;
         this.failedLinks.set(entry[0],this.now()+10000);this.reconcile();return true;
     }
+    commitRoute(sid,m){
+        if(!m||m.incarnation!==this.incarnation||typeof m.transitionId!=='string'||m.transitionId.length>512||typeof m.edgeId!=='string'||typeof m.origin!=='string'||JSON.stringify(m).length>2048)return false;
+        const t=this.routeTransitions.get(m.transitionId);
+        if(!t||t.incoming!==sid||t.candidateEdgeId!==m.edgeId||t.origin!==m.origin||!this.members.has(sid))return false;
+        this.routeCommits.add(t.id);this.reconcile();return true;
+    }
     canSignal(sid,m){if(!m||m.incarnation!==this.incarnation||!this.members.has(sid)||!this.members.has(m.targetSid)||!['offer','answer','candidate'].includes(m.type)||JSON.stringify(m).length>262144)return false;
         const e=[...this.edges.values()].find(e=>e.id===m.edgeId);if(!e)return false;const f=e.from===sid&&e.to===m.targetSid,b=e.to===sid&&e.from===m.targetSid;return m.type==='offer'?f:m.type==='answer'?b:f||b;}
     data(sid,m){if(!this.members.has(sid)||!m||m.incarnation!==this.incarnation||!m.body||typeof m.body.type!=='string'||JSON.stringify(m).length>65536)return false;
         const origin=this.members.get(sid).memberId;const target=m.target==null?null:[...this.members.values()].find(p=>p.memberId===m.target);if(m.target!=null&&!target)return false;
         for(const p of this.members.values())if(p.sid!==sid&&(!target||target.sid===p.sid))this.emit(p.sid,prefix+'limitedData',{incarnation:this.incarnation,origin,body:m.body});return true;}
-    close(){this.closed=true;clearTimeout(this.timer);this.members.clear();this.edges.clear();this.grants.clear();this.screenGenerations.clear();this.reservations=[];this.failedLinks.clear();this.distribution={};}
+    close(){this.closed=true;clearTimeout(this.timer);this.members.clear();this.edges.clear();this.grants.clear();this.screenGenerations.clear();this.reservations=[];this.failedLinks.clear();this.routeTransitions.clear();this.routeCommits.clear();this.distribution={};}
 }
 module.exports={LimitedTopology};

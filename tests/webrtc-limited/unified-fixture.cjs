@@ -10,6 +10,7 @@ try{
  for(const sid of 'ABCDEFGH')join(sid);
  t.setState([{sid:'A',kinds:['audio']},b,f]);save('initial');
  t.setState([{sid:'A',kinds:['audio']},b,f],[{id:'handoff',kind:'audio',incoming:'G',outgoing:'A',handoffAt:8000}]);save('prewarm');
+ const warm=latest.get('G');for(const route of warm.routeTransitions)t.commitRoute('G',{incarnation:t.incarnation,transitionId:route.id,edgeId:route.candidateEdgeId,origin:route.origin});save('routeCommit');
  now=8000;t.setState([b,f,{sid:'G',kinds:['audio']}]);save('handoff');
  const failed=[...t.edges.values()].find(e=>e.to==='H'&&e.origins.includes(t.members.get('B').memberId));
  t.failed(failed.to,{incarnation:t.incarnation,edgeId:failed.id});save('failure');

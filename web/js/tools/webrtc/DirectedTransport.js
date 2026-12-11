@@ -15,9 +15,10 @@
     }
     class DirectedTransport {
         constructor(opts) {
-            this.o=opts;this.edges=new Map();this.roster=new Map();this.local=new Map();this.received=new Map();
+            this.o=opts;this.edges=new Map();this.roster=new Map();this.local=new Map();this.received=new Map();this.inbound=new Map();
             this.accessOverrides=new Map();this.displayStreams=new Map();this.revision=-1;this.incarnation=null;
-            this.active=new Set();this.closed=false;this.initialized=false;this.routable=new Set();
+            const overlap=Number(opts.routeOverlapMs);
+            this.active=new Set();this.closed=false;this.initialized=false;this.routable=new Set();this.routeOverlapMs=Number.isFinite(overlap)?Math.max(0,Math.min(1000,overlap)):500;
         }
         emit(name,m) {if(!this.closed)this.o.socket.emit(prefix+name,{...m,incarnation:this.incarnation});}
         self() {return this.o.selfSid();}
@@ -44,7 +45,7 @@
             const oldActive=this.active;this.active=new Set(s.edges.map(e=>e.id));
             for(const [id,e] of this.edges)if(!desired.has(id))this.closeEdge(e);
             for(const [id,e] of desired)if(!this.edges.has(id))this.makeEdge(e);
-            for(const [key,s] of this.received)if(!this.active.has(s.edgeId)||!this.memberById(s.meta.origin))this.removeReceived(key);
+            for(const [key,byEdge] of [...this.inbound])for(const [edgeId,s] of [...byEdge])if(!this.active.has(edgeId)||!this.memberById(s.meta.origin)||!this.routeRole(this.edges.get(edgeId),s.meta.origin))this.removeInbound(key,edgeId);
             for(const e of this.edges.values())if(this.active.has(e.id)&&e.to===this.self())this.applyManifest(e);
             for(const e of this.edges.values())if(this.active.has(e.id)&&!oldActive.has(e.id)&&!e.ready){
                 clearTimeout(e.failureTimer);e.failureTimer=setTimeout(()=>{if(!e.closed&&(e.pc.connectionState!=='connected'||e.channel?.readyState!=='open'))this.emit('limitedEdgeFailed',{edgeId:e.id});},3000);
@@ -145,6 +146,66 @@
             return m.kind===(m.purpose==='mic'||m.purpose==='screenAudio'?'audio':'video')&&this.allowed(p,m.purpose);
         }
         key(m){return (BroadcastTracks||globalThis.QbixBroadcastTracks)?.originKey(m)??(m.origin+':'+m.source);}
+        routeRole(e,origin){return e&&Array.isArray(e.origins)&&e.origins.includes(origin)?'primary':null;}
+        routeCandidate(){return null;}
+        probeSource(k,s){
+            const usable=()=>{if(this.closed||s.closed||s.track.readyState!=='live'||s.usable)return;s.usable=true;this.sourceUsable(k,s);};
+            if(s.track.kind!=='video'||typeof document==='undefined'||typeof MediaStream==='undefined'){if(s.track.muted&&typeof s.track.addEventListener==='function')s.track.addEventListener('unmute',usable,{once:true});else queueMicrotask(usable);return;}
+            const v=document.createElement('video');v.muted=true;v.autoplay=true;v.playsInline=true;v.srcObject=new MediaStream([s.track]);s.probe=v;
+            Object.assign(v.style,{position:'fixed',width:'1px',height:'1px',left:'-10000px',top:'-10000px',opacity:'0',pointerEvents:'none'});document.body?.appendChild(v);
+            const clean=()=>{try{v.pause();v.srcObject=null;v.remove();}catch(_){}s.probe=null;};
+            const done=()=>{clearTimeout(s.probeTimer);clean();usable();};
+            if(typeof v.requestVideoFrameCallback==='function')v.requestVideoFrameCallback(done);else v.addEventListener('loadeddata',done,{once:true});
+            s.probeTimer=setTimeout(()=>{if(!s.usable&&!s.closed){clean();this.emit('limitedEdgeFailed',{edgeId:s.edgeId});}},3000);
+            Promise.resolve(v.play()).catch(()=>{});
+        }
+        sourceUsable(k,s){
+            const current=this.received.get(k),role=this.routeRole(this.edges.get(s.edgeId),s.meta.origin);
+            if(!current&&role==='primary')this.selectSource(k,s);
+            this.onSourceUsable(k,s);
+        }
+        onSourceUsable(){}
+        addInbound(k,e,s){
+            let byEdge=this.inbound.get(k);if(!byEdge)this.inbound.set(k,byEdge=new Map());
+            const old=byEdge.get(e.id);if(old?.track===s.track){old.meta=s.meta;return old;}if(old)this.removeInbound(k,e.id);
+            if([...this.inbound.values()].reduce((n,m)=>n+m.size,0)>=MAX_SOURCES*2)return null;
+            const entry={...s,edgeId:e.id,usable:false,closed:false};byEdge.set(e.id,entry);
+            if(typeof s.track.addEventListener==='function')s.track.addEventListener('ended',()=>{if(this.inbound.get(k)?.get(e.id)===entry){this.removeInbound(k,e.id);this.sync();}},{once:true});
+            this.probeSource(k,entry);return entry;
+        }
+        bestSource(k,except){const entries=[...(this.inbound.get(k)?.values()||[])].filter(s=>s.edgeId!==except&&s.usable&&s.track.readyState==='live');return entries.find(s=>this.routeRole(this.edges.get(s.edgeId),s.meta.origin)==='primary')||entries[0];}
+        removeInbound(k,edgeId){
+            const byEdge=this.inbound.get(k),s=byEdge?.get(edgeId);if(!s)return;
+            s.closed=true;clearTimeout(s.probeTimer);try{s.probe?.pause();if(s.probe)s.probe.srcObject=null;s.probe?.remove();}catch(_){}byEdge.delete(edgeId);if(!byEdge.size)this.inbound.delete(k);
+            if(this.received.get(k)===s){const next=this.closed?null:this.bestSource(k,edgeId);if(next)this.selectSource(k,next);else this.removeReceived(k);}
+        }
+        installSource(k,s){
+            if(this.closed||this.received.size>=MAX_SOURCES)return Promise.resolve(false);
+            const display=s.track.clone(),group=s.meta.origin+':'+s.meta.group;let stream=this.displayStreams.get(group);
+            if(!stream)this.displayStreams.set(group,stream=new MediaStream());stream.addTrack(display);
+            Object.assign(s,{display,stream,group});this.received.set(k,s);this.o.onTrack(this.memberById(s.meta.origin),s.meta,display,stream);this.sync();return Promise.resolve(true);
+        }
+        selectSource(k,s){
+            if(this.closed||s.closed||s.track.readyState!=='live')return Promise.resolve(false);
+            const old=this.received.get(k);if(old===s)return Promise.resolve(true);if(!old)return this.installSource(k,s);
+            const oldDisplay=old.display,oldStream=old.stream,oldGroup=old.group;
+            const display=s.track.clone(),group=s.meta.origin+':'+s.meta.group;let stream=oldGroup===group?oldStream:this.displayStreams.get(group);
+            if(!stream)this.displayStreams.set(group,stream=new MediaStream());stream.addTrack(display);Object.assign(s,{display,stream,group});this.received.set(k,s);
+            const replacement=typeof this.o.onTrackReplaced==='function';let switched;
+            try{if(replacement)switched=this.o.onTrackReplaced(this.memberById(s.meta.origin),s.meta,old.display,display,stream);else this.o.onTrack(this.memberById(s.meta.origin),s.meta,display,stream);}catch(err){switched=Promise.reject(err);}
+            this.sync();
+            return Promise.resolve(switched).then(()=>new Promise(resolve=>setTimeout(resolve,this.routeOverlapMs))).then(()=>{
+                if(this.received.get(k)!==s||s.closed||s.track.readyState!=='live')return false;
+                oldStream?.removeTrack(oldDisplay);if(!this.o.onTrackReplaced)this.o.onTrackRemoved(this.memberById(old.meta.origin),old.meta,oldDisplay);oldDisplay?.stop();
+                if(oldGroup&&!oldStream?.getTracks().length)this.displayStreams.delete(oldGroup);return true;
+            }).catch(err=>{
+                // Playback/decoding failed: undo the tentative selection and
+                // leave the already-playing tree route completely intact.
+                if(this.received.get(k)===s)this.received.set(k,old);
+                stream.removeTrack(display);if(!replacement)this.o.onTrackRemoved(this.memberById(s.meta.origin),s.meta,display);display.stop();
+                if(group&&!stream.getTracks().length)this.displayStreams.delete(group);this.sync();this.o.onError(err);return false;
+            });
+        }
         applyManifest(e) {
             if(e.closed||!this.active.has(e.id)||e.to!==this.self())return;
             const want=new Map();
@@ -152,19 +213,8 @@
                 const m=e.manifest.get(String(t.mid));
                 if(m&&this.validMeta(m)&&track.kind===m.kind&&track.readyState==='live')want.set(this.key(m),{track,meta:m});
             }
-            for(const [k,s] of this.received)if(s.edgeId===e.id&&!want.has(k))this.removeReceived(k);
-            for(const [k,s] of want) {
-                const prev=this.received.get(k);if(prev?.track===s.track&&prev.edgeId===e.id)continue;
-                if(prev)this.removeReceived(k);
-                if(this.received.size>=MAX_SOURCES)break;
-                const display=s.track.clone(),group=s.meta.origin+':'+s.meta.group;
-                let stream=this.displayStreams.get(group);
-                if(!stream)this.displayStreams.set(group,stream=new MediaStream());
-                stream.addTrack(display);
-                this.received.set(k,{...s,display,stream,group,edgeId:e.id});
-                s.track.addEventListener('ended',()=>{if(this.received.get(k)?.track===s.track){this.removeReceived(k);this.sync();}},{once:true});
-                this.o.onTrack(this.memberById(s.meta.origin),s.meta,display,stream);
-            }
+            for(const [k,byEdge] of [...this.inbound])if(byEdge.has(e.id)&&!want.has(k))this.removeInbound(k,e.id);
+            for(const [k,s] of want)this.addInbound(k,e,s);
             this.sync();
         }
         removeReceived(k){
@@ -208,12 +258,12 @@
         }
         closeEdge(e){
             e.closed=true;clearTimeout(e.failureTimer);this.edges.delete(e.id);
-            for(const [k,s] of this.received)if(s.edgeId===e.id)this.removeReceived(k);
+            for(const [k,byEdge] of [...this.inbound])if(byEdge.has(e.id))this.removeInbound(k,e.id);
             if(e.channel)e.channel.close();e.pc.close();
         }
         close(){
             this.closed=true;for(const e of [...this.edges.values()])this.closeEdge(e);
-            this.local.clear();this.received.clear();this.roster.clear();this.accessOverrides.clear();
+            for(const k of [...this.received.keys()])this.removeReceived(k);this.local.clear();this.received.clear();this.inbound.clear();this.roster.clear();this.accessOverrides.clear();
         }
     }
     DirectedTransport.sharedTracks=sharedTracks;
