@@ -59,6 +59,14 @@ Shared tree mode is now the default for admitted limited rooms. `limitedTreeRoom
 
 Use `topology: "limited"` in the conference options. Restart Node and refresh all browser assets together; the route-candidate extension requires limited protocol 5 on both client and server. The 20-member experimental cap remains. Direct script consumers should load `BroadcastTracks.js` before `DirectedTransport.js` (the normal Qbix loaders do this; DirectedTransport can also request it via Q.addScript). A missing screen budget defaults to video; zero disables screens. A mic-only publisher still consumes an avatar/video slot. Each participant can publish one display plus camera and microphone. Screen system audio is excluded. Queued displays remain local until granted; preview and frozen camera frames require explicit consent. Screen frames are not retained. The stage uses a configurable 10-second prewarm (`Media.webrtc.limitedStagePrewarmMs`), incoming/outgoing countdowns and recent-participant strip.
 
+The normal behavior catches an incoming speaker up by switching to decoded direct media during the countdown; it does not time-stretch live WebRTC media. To opt into retaining the participant's existing audience-tree latency instead, set the following falsy-default option:
+
+```json
+{"Media":{"webrtc":{"limitedStagePreserveDelay":true}}}
+```
+
+This suppresses countdown direct-route candidates without changing the microphone reservation or granting media early. It applies to shared-tree rooms; direct-only rooms have no indirect audience path to preserve. The amount of retained latency is whatever the participant's existing tree route produces, not a fixed or server-injected delay.
+
 ## Verification
 
 ```sh

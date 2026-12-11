@@ -58,6 +58,7 @@ module.exports = function(socket, io, expressApp) {
                                 treeFanout: inConfiguredRooms('limitedDirectRooms') ? 0 : 3,
                                 transitionVideoSlots: inConfiguredRooms('limitedPreviewRooms') ? Math.min(1,limitsInfo.video) : 0,
                                 prewarmMs: Q.Config.get(['Media','webrtc','limitedStagePrewarmMs'],10000),
+                                preserveStageDelay: Q.Config.get(['Media','webrtc','limitedStagePreserveDelay'],false) === true,
                                 emit:(sid,event,payload)=>webrtcNamespace.to(sid).emit(event,payload)
                             });
                         if (!limitedShadow) return rejectTopology('Limited allocator unavailable');

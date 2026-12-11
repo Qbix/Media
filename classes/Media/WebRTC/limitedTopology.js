@@ -6,13 +6,14 @@ const prefix='Media/webrtc/';
 // Only trusted server-side slot allocation code may call setState. Never
 // derive grants from client media-enabled notifications or queue estimates.
 class LimitedTopology {
-    constructor({emit, now=Date.now, prewarmMs=10000, maxMembers=20, audioLimit, videoLimit, screenLimit=0, transitionVideoSlots=0, treeFanout=0}) {
+    constructor({emit, now=Date.now, prewarmMs=10000, preserveStageDelay=false, maxMembers=20, audioLimit, videoLimit, screenLimit=0, transitionVideoSlots=0, treeFanout=0}) {
         if(!Number.isSafeInteger(audioLimit)||audioLimit<0||!Number.isSafeInteger(videoLimit)||videoLimit<0)throw Error('Explicit finite media budgets required');
         if(!Number.isSafeInteger(screenLimit)||screenLimit<0)throw Error('Invalid screen budget');
         if(!Number.isSafeInteger(transitionVideoSlots)||transitionVideoSlots<0||transitionVideoSlots>videoLimit)throw Error('Invalid preview budget');
         if(!Number.isSafeInteger(treeFanout)||treeFanout<0||treeFanout>4)throw Error('Invalid tree fanout');
         if(!Number.isSafeInteger(prewarmMs)||prewarmMs<0||prewarmMs>60000)throw Error('Invalid stage prewarm');
-        Object.assign(this,{emit,now,prewarmMs,maxMembers,audioLimit,videoLimit,screenLimit,transitionVideoSlots,treeFanout});
+        if(typeof preserveStageDelay!=='boolean')throw Error('Invalid stage delay option');
+        Object.assign(this,{emit,now,prewarmMs,preserveStageDelay,maxMembers,audioLimit,videoLimit,screenLimit,transitionVideoSlots,treeFanout});
         this.failedLinks=new Map();this.distribution={};
         this.incarnation=randomUUID();this.revision=0;this.members=new Map();this.grants=new Map();this.screenGenerations=new Map();this.edges=new Map();this.reservations=[];this.previews=[];this.timer=null;this.closed=false;
         this.routeTransitions=new Map();this.routeCommits=new Set();
@@ -47,7 +48,7 @@ class LimitedTopology {
         // Keep the normal tree path as the primary route while a direct route
         // is prepared. A commit replaces only the incoming participant's last
         // hop; descendants and the stable membership backbone do not move.
-        for(const r of warm.filter(r=>r.kind==='audio').sort((a,b)=>a.handoffAt-b.handoffAt||a.id.localeCompare(b.id))){
+        for(const r of warm.filter(r=>r.kind==='audio'&&!this.preserveStageDelay).sort((a,b)=>a.handoffAt-b.handoffAt||a.id.localeCompare(b.id))){
             for(const root of effective.keys()){
                 if(root===r.incoming||blocked(root,r.incoming))continue;
                 const origin=this.members.get(root)?.memberId;if(!origin)continue;
@@ -90,7 +91,7 @@ class LimitedTopology {
     snapshot(sid){if(!this.members.has(sid))return;const now=this.now();this.emit(sid,prefix+'limitedTopology',{
         incarnation:this.incarnation,revision:this.revision,serverNow:now,roster:[...this.members.values()].map(({relayQuality,...p})=>p),
         edges:[...this.edges.values()],pending:[],probes:[],grants:[...this.effectiveGrants(now)].map(([sid,kinds])=>({sid,kinds,...(kinds.includes('screen')?{screenGeneration:this.screenGenerations.get(sid)}:{})})),
-        screenLimit:this.screenLimit,previewBudget:this.transitionVideoSlots,treeFanout:this.treeFanout,previews:this.previews.slice(),transitions:this.reservations.map(r=>({...r,prewarmAt:r.handoffAt-this.prewarmMs})),routeTransitions:[...this.routeTransitions.values()]});}
+        screenLimit:this.screenLimit,previewBudget:this.transitionVideoSlots,treeFanout:this.treeFanout,preserveStageDelay:this.preserveStageDelay,previews:this.previews.slice(),transitions:this.reservations.map(r=>({...r,prewarmAt:r.handoffAt-this.prewarmMs})),routeTransitions:[...this.routeTransitions.values()]});}
     relayStats(sid,m){return !!(m&&m.incarnation===this.incarnation&&updateRelay(this.members.get(sid),m,this.now()));}
     consent(sid,m){
         const p=this.members.get(sid);
