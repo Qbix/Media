@@ -1,7 +1,8 @@
 # Media Plugin — LLM Coding Primer
 
 Supplement to Q Framework, Streams, Users, Websites, and Calendars primers. Covers
-WebRTC rooms, livestreaming, presentations, webcasting, clips/feeds/channels,
+WebRTC rooms, ordinary mesh and limited-speaker topology, livestreaming,
+peer-to-peer webcasting, stage admission, presentations, clips/feeds/channels,
 and live shows.
 
 ---
@@ -64,6 +65,141 @@ Media_WebRTC::closeWaitingRoom($publisherId, $streamName, $waitingRoomStreamName
 $iceServers = Media_WebRTC::getTwilioTurnCredentials();
 // Returns Twilio ICE server array for WebRTC NAT traversal
 ```
+
+### WebRTC topology selection
+
+The high-level browser client has three topology request values:
+
+| `topology` | Meaning |
+|---|---|
+| `"auto"` | Backward-compatible default. Ordinary rooms negotiate the existing mesh. This value does not make the high-level loader import the limited client. |
+| `"mesh"` | Explicitly request the existing participant mesh. A server-configured limited room rejects this request rather than mixing modes. |
+| `"limited"` | Load and advertise limited protocol 5. The server accepts it only for an explicitly configured room with active finite limits. |
+
+```js
+// Enter an explicitly configured limited room.
+const room = Q.Media.WebRTC({
+    roomId: 'room',
+    roomPublisherId: 'publisher',
+    topology: 'limited',
+    startWith: {audio: false, video: false}
+});
+room.start();
+
+// Once connected, these expose the selected transport and refresh trusted
+// access after a Streams permission message. Do not fabricate grants here.
+const signaling = room.getWebrtcSignalingLib();
+const transport = signaling.limitedTransport();
+signaling.refreshLimitedAccess();
+```
+
+`classes/Media/WebRTC/signaling.js` computes the configuration key as
+`${publisherId}_${roomId}`. Configure that key in `local/app.json`:
+
+```json
+{
+  "Media": {
+    "webrtc": {
+      "limitedTestRooms": ["publisher_room"],
+      "limitedDirectRooms": [],
+      "limitedPreviewRooms": [],
+      "limitedShadowRooms": [],
+      "limitedStagePrewarmMs": 10000,
+      "limitedStagePreserveDelay": false
+    }
+  }
+}
+```
+
+The corresponding `Media/webrtc` stream needs an active finite `limits`
+attribute:
+
+```json
+{
+  "active": true,
+  "audio": 2,
+  "video": 4,
+  "screen": 3,
+  "minimalTimeOfUsingSlot": 20000,
+  "timeBeforeForceUserToDisconnect": 10000
+}
+```
+
+Shared-tree mode is the limited-room default. `limitedDirectRooms` is an
+explicit direct-publisher-only fallback, not a ring. `limitedPreviewRooms`
+allows at most one extra consented transition camera preview; omit it when the
+configured video limit must remain strict. `limitedShadowRooms` observes eligible ordinary rooms without changing
+their mesh transport. A missing screen limit defaults to the video limit;
+zero disables displays.
+
+Limited admission is fail-closed: protocol 5 is required, the room mode is
+locked while active, read access is checked, the allocator must expose finite
+audio/video budgets, and the current controlled-test ceiling is 20 members.
+Cordova clients advertise protocol 0 and cannot enter a limited room.
+
+### Limited topology architecture
+
+Do not reintroduce a ring or build a second donor planner. The implementation
+has these ownership boundaries:
+
+| File | Responsibility |
+|---|---|
+| `classes/Media/WebRTC/WebcastTree.js` | Shared stable donor/receiver planner, branch repair, mobile preference, and advisory relay-quality tie-breaking |
+| `classes/Media/WebRTC/limitedTree.js` | Maps each authorized conference origin over the shared membership backbone and direct publisher overlay |
+| `classes/Media/WebRTC/limitedAtomic.js` | Authoritative atomic audio/video allocator projection and independent display allocator |
+| `classes/Media/WebRTC/limitedTopology.js` | Validates grants and reservations, emits incarnation-scoped edges, and authenticates route commits |
+| `classes/Media/WebRTC/limitedShadow.js` | Projects trusted allocator state into topology; diagnostic-only in shadow rooms |
+| `web/js/tools/webrtc/DirectedTransport.js` | Negotiates directed edges and relays raw tracks without attaching physical edges to logical participants |
+| `web/js/tools/webrtc/LimitedTransport.js` | Applies grants, source manifests, display lifecycle, data routing, and route transitions |
+| `web/js/tools/webrtc/BroadcastTracks.js` | Shared sender replacement and relay-stat helpers for conference and webcast |
+| `web/js/tools/webrtc/LimitedConferenceStage.js` | Stage UI, countdowns, consent controls, previews, displays, and recent-speaker rendering |
+
+The shared-tree room has a stable, bidirectional fanout-three membership
+backbone. Each backbone adjacency currently uses two directed peer
+connections. Active publishers get direct links to other active publishers;
+their authorized origins then traverse the tree to listeners. Promotion and
+demotion change origin routes, not audience membership edges. Joins, leaves,
+and endpoint-reported failures trigger bounded repair. Relay statistics are
+advisory, rate-limited, expire after 60 seconds, and never grant publication.
+
+Only trusted allocator output may call `LimitedTopology.setState()`. Never
+derive grants from client `micEnabled`, `cameraEnabled`, queue estimates, relay
+statistics, or received tracks. Signaling is accepted only for a current
+incarnation, edge ID, endpoint pair, and offer/answer direction. Logical source
+identity is the server-issued `memberId`; Socket.IO IDs may change on reconnect.
+
+### Countdown prewarm and seamless route handoff
+
+A real microphone reservation prewarms the incoming participant during the
+last `limitedStagePrewarmMs` milliseconds, 10 seconds by default. The incoming
+participant remains receive-only. The existing tree route stays primary while
+direct candidate routes from active stage publishers connect and produce usable
+media.
+
+The client uses make-before-break semantics:
+
+1. Keep the current display/audio route playing.
+2. Establish the candidate edge and verify its source manifest.
+3. Wait for candidate audio playback or a decoded candidate video frame.
+4. Crossfade audio over the short overlap and replace video only after decode.
+5. Send an incarnation-scoped `limitedRouteCommitted` message.
+6. Retire the old origin route only after the server validates that commit.
+
+This intentionally does **not** use `playbackRate`, time stretching, or early
+microphone publication. Switching to current direct media drops accumulated
+tree latency. If replacement or playback fails, no commit is sent and the old
+tree route remains selected.
+
+Set `Media.webrtc.limitedStagePreserveDelay` to `true` to opt into retaining
+the existing audience-tree latency. That suppresses direct countdown
+candidates but does not change the reservation, countdown, grant time, or add
+a fixed server-side delay. It has no practical effect in a direct-only room.
+
+Audio, camera, and display slots remain independent. Screen capture stays
+local until a generation-scoped grant and matching topology arrive, and screen
+system audio is stripped. Camera previews and frozen recent-speaker frames
+require explicit consent; never retain screen frames. UI display clones must
+not be reused as relay tracks.
 
 ---
 
@@ -144,7 +280,8 @@ Media::presentationStream($asUserId, $publisherId, $experienceId);
 ## 4. Webcasting
 
 ```php
-// Simpler than WebRTC — one-way broadcasting
+// One-way peer-to-peer broadcast. The stream object is separate from the
+// WebRTC conference stage and has no microphone-slot queue.
 $stream = Media_Webcast::getOrCreateStream($publisherId, $roomId, array(
     'readLevel'  => 40,
     'writeLevel' => 23,
@@ -155,6 +292,49 @@ $stream = Media_Webcast::getOrCreateStream($publisherId, $roomId, array(
 $stream = Media_Webcast::fetchStream($publisherId, $roomId, $resumeClosed);
 $stream = Media_Webcast::createStream($publisherId, $roomId, $accessLevels);
 ```
+
+```js
+// Only the publisher injects local media. Receivers may relay that same
+// program downstream, but they cannot publish their own microphone.
+const publisher = new WebRTCWebcastClient({
+    roomName: 'program',
+    role: 'publisher',
+    streams: [programStream]
+});
+const receiver = new WebRTCWebcastClient({
+    roomName: 'program',
+    role: 'receiver'
+});
+```
+
+With the guarded webcast transform installed, `WebcastServer.js` uses the same
+`WebcastTree` planner as limited conferencing while preserving the existing
+`/broadcast` messages and publisher/receiver behavior. Fanout is three for the
+root and relays. Receiver-first joins, departures, and orphaned branches are
+reconciled without changing the single-program semantics. Standalone clients
+that do not load `BroadcastTracks.js` retain the legacy sender fallback.
+
+### Audience request-to-stage flow
+
+An audience receiver does not request a microphone from the webcast transport.
+The livestream UI calls `Media/webrtc/callCenter/client.requestCall()`:
+
+1. Create a private caller-owned waiting room related with
+   `Media/webrtc/callCenter/call`.
+2. Let the caller wait and text-chat with hosts.
+3. A manager may interview, mark approved, hold, decline, or accept.
+4. `acceptHandler` calls `Media_WebRTC::admitUserToRoom()` and posts
+   `Media/webrtc/accepted`.
+5. The caller joins the WebRTC stage with audio requested; any stage slot limit
+   and countdown applies there, not in the audience tree.
+
+Interview and approval are optional; acceptance does not require either.
+Users who already have `contribute` access see **Go on Stage** and skip the call
+queue. Admission does not select a media topology. A caller entering a room in
+`limitedTestRooms` must still instantiate protocol 5 with
+`topology: "limited"`. The bundled call-center room-switch path currently uses
+`"auto"`; an integration must propagate the limited option before combining
+that path with a limited stage.
 
 ---
 
@@ -259,6 +439,15 @@ Media::userRecordingsStream($userId);
 | Admitting users to open rooms | `admitUserToRoom()` is only for `"trusted"` access rooms; open rooms have public access levels |
 | Scheduling meetings without `accessType` | Must specify `'trusted'` or `'open'`; determines whether waiting rooms are used |
 | Missing Twilio config for TURN | `Media.twilio.accountSid/apiKey/apiSecret/authToken` required for `getTwilioTurnCredentials()` |
+| Enabling `topology: "limited"` only in the browser | Also configure the exact `${publisherId}_${roomId}` in `limitedTestRooms`, set active finite stream limits, and install the guarded transforms |
+| Assuming `"auto"` loads limited mode | The high-level loader imports `LimitedTransport` only for explicit `"limited"`; `"auto"` preserves ordinary mesh behavior |
+| Rebuilding the tree when the speaker changes | Keep the membership backbone stable; change authorized origins and direct publisher overlays only |
+| Treating a relay as a speaker | A relay forwards authorized raw sources; only an allocator grant permits local publication |
+| Granting a mic during its countdown | Countdown prewarm is receive-only; publish only after the authoritative allocator grant |
+| Dropping the tree route when a direct candidate appears | Wait for playback/decoded video, replace locally, then commit; failure must retain the old route |
+| Speeding up incoming media to catch up | Do not time-stretch; use the decoded direct-route handoff, or opt into preserved tree delay |
+| Charging display sharing against camera slots | Limited displays use independent `limits.screen` slots and generation-scoped grants |
+| Assuming call-center acceptance selects limited topology | Admission grants room access only; the stage-entry client must separately request `topology: "limited"` |
 
 ---
 
@@ -302,3 +491,54 @@ Media.liveShow.audio              — Default audio config for live shows
 Media.clip.webrtc.relations.main  — Relation type for live show WebRTC rooms
 Users.quotas.Media/webrtc.86400   — Daily room creation limits by role
 ```
+
+Limited topology configuration:
+
+```
+Media.webrtc.limitedTestRooms          — Signaling room keys admitted to protocol-5 limited mode
+Media.webrtc.limitedDirectRooms        — Limited rooms using direct publisher-to-member fallback instead of relays
+Media.webrtc.limitedPreviewRooms       — Limited rooms with one consented transition camera-preview slot
+Media.webrtc.limitedShadowRooms        — Diagnostic allocator projection for eligible ordinary rooms
+Media.webrtc.limitedStagePrewarmMs     — Countdown receive prewarm, default 10000, allowed 0..60000
+Media.webrtc.limitedStagePreserveDelay — Falsy default; true retains the existing tree route during countdown
+```
+
+Room list entries are `${publisherId}_${roomId}`, not stream names. The options
+other than `limitedTestRooms` refine an admitted limited room; they do not
+activate one. Runtime audio/video budget changes suspend experimental grants
+and require restarting the room.
+
+---
+
+## 12. Limited Overlay Installation and Verification
+
+The controlled-test overlay targets base commit
+`a7c7abdff0adcf2c1ef6ce379b165bc6e01ae9ef`. Applying its files does not by
+itself instrument the six pinned upstream allocator, screen-control, and
+webcast sources. From the Media root:
+
+```sh
+# Verify all six original Git blobs and transforms without writing.
+node tests/webrtc-limited/install.cjs --check
+
+# Apply the guarded transforms. It is idempotent and rejects unrelated edits.
+node tests/webrtc-limited/install.cjs
+
+# Deterministic allocator, topology, signaling, sender, stage, and webcast tests.
+node --test tests/webrtc-limited/*.test.js
+```
+
+Do not apply both the overlay ZIP and its cumulative patch. The installer
+validates every input before the first write and rolls back completed writes if
+a later write fails. Use a clean worktree or backup and drain active rooms
+before deploying.
+
+Browser fixtures are documented in `tests/webrtc-limited/RELEASE.md`. They
+cover stage rendering, snapshots, screen queues, sender behavior, webcast
+sender behavior, and the unified transport. `unified_transport_browser.py --live`,
+`browser_test.py`, and `live_screens_browser.py` require browser
+networking and a suitable Chromium installation. Before production, also run
+an authenticated Qbix app test with TURN, actual devices, display selection,
+ordinary mesh, the call-center admission path, peer-to-peer webcast churn,
+mobile/Safari, and geographically distributed relays. Browser relays decode
+and re-encode; this is not an encoded SFU.
