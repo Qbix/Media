@@ -94,6 +94,7 @@
          * @param {Boolean} [_options.openLivestreamingOnStart] if true, livestreaming editor is opened right after WebRTC room is started
          */
         var _options = {
+            topology: 'auto',
             startWith: {
                 audio: true,
                 video: false
@@ -158,6 +159,7 @@
         var _controls = null;
         var _controlsTool = null;
         var _roomsMedia = null;
+        var _limitedConferenceStage = null;
         var _layoutTool = null;
         var _roomStream = null;
         var _renderedScreens = [];
@@ -6512,37 +6514,44 @@
 
             stream.onMessage("Media/webrtc/globalPermissionsAdded").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onGlobalPermissionAdded(insturctions)
+                onGlobalPermissionAdded(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             stream.onMessage("Media/webrtc/globalPermissionsRemoved").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onGlobalPermissionRemoved(insturctions)
+                onGlobalPermissionRemoved(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             stream.onMessage("Media/webrtc/personalPermissionsAdded").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionAdded(insturctions)
+                onPersonalPermissionAdded(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             stream.onMessage("Media/webrtc/personalPermissionsRemoved").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions)
+                onPersonalPermissionUpdated(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             stream.onMessage("Media/webrtc/makeCohost").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions)
+                onPersonalPermissionUpdated(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             stream.onMessage("Media/webrtc/resetPersonalPermissions").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions)
+                onPersonalPermissionUpdated(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             stream.onMessage("Media/webrtc/addOrRemoveCohost").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions)
+                onPersonalPermissionUpdated(insturctions);
+                webrtcSignalingLib.refreshLimitedAccess();
             });
 
             function onGlobalPermissionAdded(insturctions) {
@@ -7364,7 +7373,7 @@
                             cameraIsNotAllowed = true;
                         }
 
-                        if(screensharingTracks.length != 0 && !module.hasPermission('screen')) {
+                        if(screensharingTracks.length != 0 && (_options.topology==='limited'||!module.hasPermission('screen'))) {
                             for(let t in screensharingTracks) {
                                 screensharingTracks[t].stop();
                                 streams[s].removeTrack(screensharingTracks[t]);
@@ -7399,6 +7408,7 @@
                     mode:'node',
                     useAsLibrary: true,
                     socket: Q.Socket,
+                    topology: _options.topology,
                     nodeServer: socketServer,
                     roomName: roomId,
                     roomStartTime: roomStartTime,
@@ -7423,6 +7433,10 @@
                 });
 
                 bindConferenceEvents(webrtcSignalingLib);
+                if (_options.topology === 'limited' && Q.Media.WebRTC.LimitedConferenceStage) {
+                    if (_limitedConferenceStage) _limitedConferenceStage.close();
+                    _limitedConferenceStage = new Q.Media.WebRTC.LimitedConferenceStage({app:webrtcSignalingLib,container:_roomsMedia});
+                }
                 log('initWithNodeServer: initConference: start init');
 
                 webrtcSignalingLib.init(function (app) {
@@ -7624,25 +7638,49 @@
                 return null;
             };
 
+            // Load the experimental subclass only when explicitly requested.
+            function initSelectedTransport() {
+                if (_options.topology !== 'limited') return initConference();
+                if (Q.Media.WebRTC.LimitedConferenceStage) return initConference();
+                Q.addScript([
+                    '{{Media}}/js/tools/webrtc/LimitedTransport.js',
+                    '{{Media}}/js/tools/webrtc/LimitedStage.js',
+                    '{{Media}}/js/tools/webrtc/LimitedSnapshots.js'
+                ], function () {
+                    Q.addScript('{{Media}}/js/tools/webrtc/LimitedStageView.js', function () {
+                        Q.addScript('{{Media}}/js/tools/webrtc/LimitedConferenceStage.js', function () {
+                            Q.addStylesheet('{{Media}}/css/tools/webrtc/limitedStage.css', initConference);
+                        });
+                    });
+                });
+            }
+
             if(findScript('{{Media}}/js/tools/webrtc/app.js')) {
                 log('initWithNodeServer: app.js exists');
 
-                initConference();
+                if (_options.topology !== 'mesh' && !Q.Media.WebRTC.DirectedTransport) {
+                    Q.addScript('{{Media}}/js/tools/webrtc/BroadcastTracks.js', function () {
+                        Q.addScript('{{Media}}/js/tools/webrtc/DirectedTransport.js', initSelectedTransport);
+                    });
+                } else initSelectedTransport();
             } else {
                 log('initWithNodeServer: add app.js');
-                Q.addScript([
-                    '{{Media}}/js/tools/webrtc/IndexedDbAPI.js',
-                    '{{Media}}/js/tools/webrtc/EventSystem.js',
-                    "{{Media}}/js/tools/webrtc/app.js",
-                    "{{Media}}/js/tools/webrtc/HackTimer.js",
-                    "https://accounts.google.com/gsi/client",
-                ], function () {
-                    import(Q.url('{{Media}}/js/tools/webrtc/mediabunny.js')).then((Mediabunny) => {
-                        Media.WebRTC.Mediabunny = Mediabunny;
-                        Media.WebRTC.Mediabunny.registerUnthrottledTimerWorker(Q.url('{{Media}}/js/tools/webrtc/mediabunnyWorker.js'));
-                        //Media.WebRTC.Mediabunny.registerMediaStreamTrackProcessorWorker(Q.url('{{Media}}/js/tools/webrtc/mediaBunnyTrackProcessorWorker.js'));
-                        initConference();
-                    })
+                Q.addScript('{{Media}}/js/tools/webrtc/BroadcastTracks.js', function () {
+                    Q.addScript([
+                        '{{Media}}/js/tools/webrtc/IndexedDbAPI.js',
+                        '{{Media}}/js/tools/webrtc/EventSystem.js',
+                        "{{Media}}/js/tools/webrtc/DirectedTransport.js",
+                        "{{Media}}/js/tools/webrtc/app.js",
+                        "{{Media}}/js/tools/webrtc/HackTimer.js",
+                        "https://accounts.google.com/gsi/client",
+                    ], function () {
+                        import(Q.url('{{Media}}/js/tools/webrtc/mediabunny.js')).then((Mediabunny) => {
+                            Media.WebRTC.Mediabunny = Mediabunny;
+                            Media.WebRTC.Mediabunny.registerUnthrottledTimerWorker(Q.url('{{Media}}/js/tools/webrtc/mediabunnyWorker.js'));
+                            //Media.WebRTC.Mediabunny.registerMediaStreamTrackProcessorWorker(Q.url('{{Media}}/js/tools/webrtc/mediaBunnyTrackProcessorWorker.js'));
+                            initSelectedTransport();
+                        })
+                    });
                 });
             }
 
@@ -8441,6 +8479,7 @@
                 clearTimeout(appDebug.sendReportsInterbal);
             }
             _roomStream.leave();
+            if(_limitedConferenceStage) { _limitedConferenceStage.close(); _limitedConferenceStage=null; }
             if(webrtcSignalingLib) webrtcSignalingLib.disconnect(null, byLocalUser);
 
             var socket = Q.Socket.get('/webrtc', Q.nodeUrl({webrtc: true}));
