@@ -10,8 +10,33 @@ function Media_clips_response_search($params = array()) {
     // 1. Establish a connection to the Streams database cluster
     $db = Streams::db();
 
-    // 2. Safely escape your search term to prevent syntax injections
-    $searchTerm = $db->quote($queryString);
+    // 2. Split the query into words and build LIKE patterns. Every word has
+    // to appear in the title, in any order. User input is escaped so that
+    // "%", "_" and "\\" in the query are matched literally.
+    $words = preg_split('/\s+/u', trim($queryString), -1, PREG_SPLIT_NO_EMPTY);
+    if (!$words) {
+        return Q_Response::setSlot("search", array('result' => array()));
+    }
+    $escape = function ($s) {
+        return addcslashes($s, '%_\\');
+    };
+    $phrase = $escape(implode(' ', $words));
+    $exact = $db->quote(implode(' ', $words));
+    $prefix = $db->quote($phrase . '%');
+    $contains = $db->quote('%' . $phrase . '%');
+    $wordLikes = array();
+    foreach ($words as $w) {
+        $wordLikes[] = "title LIKE " . $db->quote('%' . $escape($w) . '%');
+    }
+    $titleMatch = implode(' AND ', $wordLikes);
+
+    // Relevance: exact title > title starts with the phrase > title contains
+    // the whole phrase > title contains every word somewhere. Ties are broken
+    // by viewsCount below.
+    $scoreExpr = "(CASE WHEN title = $exact THEN 4 "
+        . "WHEN title LIKE $prefix THEN 3 "
+        . "WHEN title LIKE $contains THEN 2 "
+        . "ELSE 1 END)";
 
     // Closed (offline) episodes should still be findable by their own
     // publisher -- e.g. so they can locate and manage a video that went
@@ -23,10 +48,7 @@ function Media_clips_response_search($params = array()) {
     $loggedInUserId = $user ? $user->id : null;
     // Title only -- streams_stream's shared "content" column is VARBINARY
     // (binary-safe storage used by many stream types across the whole
-    // platform, not just Media/clip), and MySQL's FULLTEXT indexes don't
-    // support binary columns, so only "title" (a plain VARCHAR, see
-    // Media/0.4.5-Streams.mysql's own titleFulltext index) can be matched
-    // without changing that shared column's type platform-wide.
+    // platform, not just Media/clip), so only "title" is searched.
     //
     // viewsCount: there's no simple per-stream view counter on the model,
     // so approximate it the same way Media::mostViewedEpisodes sources its
@@ -45,13 +67,11 @@ function Media_clips_response_search($params = array()) {
     $streamTable = Streams_Stream::table();
     $metricsTable = Streams_Metrics::table();
     $streams = Streams_Stream::select(
-        "*, MATCH(title) AGAINST ($searchTerm) AS score, "
+        "*, $scoreExpr AS score, "
         . "(SELECT COUNT(DISTINCT mt.userId) FROM $metricsTable mt "
         . "WHERE mt.publisherId = $streamTable.publisherId AND mt.streamName = $streamTable.name) AS viewsCount"
     )
-        ->where(new Db_Expression(
-            "MATCH(title) AGAINST ($searchTerm)"
-        ))
+        ->where(new Db_Expression("($titleMatch)"))
         ->where(array(
             // Episodes are stored with type "Media/episode" (see e.g.
             // Media::mostViewedEpisodes, every Streams/related relationType
@@ -62,6 +82,7 @@ function Media_clips_response_search($params = array()) {
         ))
         ->where(new Db_Expression($visibilityExpr))
         ->orderBy(new Db_Expression('score'), false)
+        ->orderBy(new Db_Expression('viewsCount'), false)
         ->limit(100) //TODO: refactor into pagination/load more
         ->fetchDbRows();
 
