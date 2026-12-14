@@ -58,7 +58,7 @@ function Media_clips_response_search($params = array()) {
             // elsewhere in this plugin) -- "Media/clip" was never a real
             // stream type, so this filter matched nothing at all regardless
             // of the search query.
-            'type' => 'Media/episode'
+            'type' => array('Media/clip', 'Media/episode')
         ))
         ->where(new Db_Expression($visibilityExpr))
         ->orderBy(new Db_Expression('score'), false)
