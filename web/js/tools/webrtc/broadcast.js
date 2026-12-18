@@ -28,6 +28,7 @@ window.WebRTCWebcastClient = function (options) {
         livestreamStreamData: null,
         audioOnly: false,
         dataChannelMode: false,
+        videoQuality: {}, //see Q.Media.VideoQuality.defaults
         debug: true,
     };
 
@@ -151,6 +152,8 @@ window.WebRTCWebcastClient = function (options) {
         browserVersion: parseInt(browser[1]),
         supportedVideoMimeTypes: []
     }
+    //size reports (videoQuality.js, see PROTOCOL.md)
+    if (Q.Media && Q.Media.VideoQuality) Object.assign(_localInfo, Q.Media.VideoQuality.localInfo());
 
     if (typeof MediaRecorder != 'undefined') {
         if (MediaRecorder.isTypeSupported('video/mp4')) {
@@ -1576,6 +1579,9 @@ window.WebRTCWebcastClient = function (options) {
                 } else {
                     participant.latestOnlineTime = performance.now();
                 }
+            } else if (data.type == 'videoQualityHints') {
+                //a viewer I feed tells how large it (and the viewers it feeds) display each stream (videoQuality.js)
+                if (app.videoQuality) app.videoQuality.onHints(participant, data.content);
             } else if (data.type == 'service') {
 
             }
@@ -1778,12 +1784,14 @@ window.WebRTCWebcastClient = function (options) {
                     log('replaceOrAddTrack: sender exist - ', sender != null);
 
                     if (sender != null) {
-                        if (sender.track.id == track.mediaStreamTrack.id) {
+                        //compare the track objects, not their ids: a stream keeps its track ids all the way down
+                        //the tree, so the track from a new donor has the same id as the one from the old donor
+                        if (sender.track === track.mediaStreamTrack) {
                             log('replaceOrAddTrack: sender has the SAME TRACK, skip');
                             return;
                         }
 
-                        var oldTrackid = sender.track.id;
+                        var oldTrack = sender.track;
 
                         //sender.track.stop();
 
@@ -1791,7 +1799,7 @@ window.WebRTCWebcastClient = function (options) {
                             .then(function () {
                                 log('replaceOrAddTrack: track replaced');
                                 for (let i = localParticipant.tracks.length - 1; i >= 0; i--) {
-                                    if (localParticipant.tracks[i].mediaStreamTrack.id == oldTrackid) {
+                                    if (localParticipant.tracks[i].mediaStreamTrack === oldTrack) {
                                         log('replaceOrAddTrack: deleted track removed');
 
                                         localParticipant.tracks.splice(i, 1);
@@ -1806,7 +1814,7 @@ window.WebRTCWebcastClient = function (options) {
                     } else {
                         log('replaceOrAddTrack: addTrack: id = ', (track.mediaStreamTrack.id));
                         let videoSenderExist = RTCPeerConnection.getSenders().filter(function (sender) {
-                            return sender.track != null && sender.track.id == track.mediaStreamTrack.id;
+                            return sender.track != null && sender.track === track.mediaStreamTrack;
                         })[0];
                         log('replaceOrAddTrack videoSenderExist ', videoSenderExist != null);
                         if (!videoSenderExist) RTCPeerConnection.addTrack(track.mediaStreamTrack, track.stream);
@@ -1934,6 +1942,26 @@ window.WebRTCWebcastClient = function (options) {
                 }
             });
 
+
+            //the server moves this viewer, or a viewer it feeds, to another place in the tree. It always attaches
+            //the new connection first and detaches the old one a few seconds later, so the picture does not stop.
+            socket.on('Media/broadcast/detach', function (message) {
+                var existingParticipant = roomParticipants.filter(function (roomParticipant) {
+                    return roomParticipant.sid == message.sid;
+                })[0];
+                log('detach', message.sid, existingParticipant != null);
+                if (existingParticipant == null) return;
+                if (existingParticipant.RTCPeerConnection != null) existingParticipant.RTCPeerConnection.close();
+                for (let i = localParticipant.tracks.length - 1; i >= 0; i--) {
+                    if (localParticipant.tracks[i].participant == existingParticipant) {
+                        localParticipant.tracks.splice(i, 1);
+                    }
+                }
+                participantDisconnected(existingParticipant);
+                for (let i = roomParticipants.length - 1; i >= 0; i--) {
+                    if (roomParticipants[i] == existingParticipant) roomParticipants.splice(i, 1);
+                }
+            });
 
             socket.on('Media/broadcast/signalling', function (message) {
                 log('signalling message: ' + message.type)
@@ -2970,6 +2998,7 @@ window.WebRTCWebcastClient = function (options) {
                 livestreamStreamData: options.livestreamStreamData,
                 info: _localInfo
             });
+            app.tree.start();
         }
 
         return {
@@ -2992,6 +3021,174 @@ window.WebRTCWebcastClient = function (options) {
         log('sendMessage', message)
         socket.emit('Media/broadcast/signalling', message);
     }
+
+    /**
+     * Size reports and placement in the broadcast tree (see PROTOCOL.md).
+     * Every viewer tells the participant that feeds it how large it shows the stream. A viewer that
+     * relays the stream asks for the largest size any viewer below it needs, scales each copy it sends
+     * to what that viewer asked for, and never pauses, whatever its own tile or tab is doing.
+     * Each viewer also tells the server its requested size, whether it asked to speak, and its
+     * upload bandwidth (measured once, when it joins), so the server can place it in the tree.
+     * @property tree
+     * @type {Object}
+     */
+    app.tree = (function () {
+        var _requestedToSpeak = false;
+        var _reported = null;
+        var _reportTimer = null;
+        var _uplinkKbps = null;
+
+        function VideoQuality() {
+            return Q.Media && Q.Media.VideoQuality;
+        }
+
+        function receivers() {
+            return roomParticipants.filter(function (p) {
+                return !p.isLocal && p.broadcastRole == 'receiver' && p.online !== false;
+            });
+        }
+
+        //what the viewers this client feeds asked for, merged, for one stream
+        function downstreamHints(track) {
+            var controller = app.videoQuality;
+            if (!controller || !track.stream) return null;
+            var hints = [];
+            receivers().forEach(function (p) {
+                var hint = controller.hintFor(p, track.stream.id, track.mediaStreamTrack ? track.mediaStreamTrack.id : null);
+                if (hint) {
+                    hints.push(hint);
+                } else if (p.RTCPeerConnection && p.RTCPeerConnection.connectionState != 'closed') {
+                    hints.push({ w: 0, h: 0, v: 1 }); //not reported yet, or older code: full size
+                }
+            });
+            return hints.length ? VideoQuality().mergeHints(hints) : null;
+        }
+
+        function start() {
+            var VQ = VideoQuality();
+            if (!VQ || app.videoQuality || (options.videoQuality && options.videoQuality.disable)) return;
+            app.videoQuality = new VQ.Controller({
+                localParticipant: function () { return localParticipant; },
+                roomParticipants: function () { return roomParticipants; },
+                sendTo: function (participant, type, content) {
+                    if (!participant || participant.dataTrack == null || participant.dataTrack.readyState != 'open') return false;
+                    try {
+                        participant.dataTrack.send(JSON.stringify({ type: type, content: content }));
+                        return true;
+                    } catch (e) {
+                        return false;
+                    }
+                },
+                dispatchTrackMuted: function () {},
+                downstreamHints: downstreamHints,
+                requestedToSpeak: function () { return _requestedToSpeak; },
+                onDownstreamChanged: function () { app.videoQuality.refresh(); },
+                log: log,
+                isMobile: !!_isMobile
+            }, options.videoQuality);
+            app.videoQuality.start();
+            _reportTimer = setInterval(reportViewerInfo, 2000);
+            if (options.role != 'publisher') measureUplink();
+        }
+
+        function stop() {
+            if (_reportTimer) clearInterval(_reportTimer);
+            _reportTimer = null;
+            if (app.videoQuality) app.videoQuality.stop();
+        }
+
+        //tell the server what this viewer (and everyone below it) asks for, when it changes
+        function reportViewerInfo(force) {
+            if (!socket || options.role == 'publisher' || !app.videoQuality) return;
+            var donor = roomParticipants.filter(function (p) {
+                return !p.isLocal && p.broadcastRole == 'donor' && p.online !== false;
+            })[0];
+            //this viewer's own tile, not what it asks for on behalf of the viewers below it: the server
+            //orders the tree by each viewer's own size
+            var area = 0;
+            if (donor) {
+                donor.tracks.forEach(function (t) {
+                    if (t.kind != 'video' || !t.mediaStreamTrack || t.mediaStreamTrack.readyState == 'ended') return;
+                    var m = app.videoQuality.measureTrack(t);
+                    if (m.visible) area = Math.max(area, m.width * m.height);
+                });
+            }
+            var info = { area: area, speak: _requestedToSpeak ? 1 : 0, uplinkKbps: _uplinkKbps };
+            if (!force && _reported && _reported.speak == info.speak && _reported.uplinkKbps == info.uplinkKbps
+                && Math.abs(_reported.area - info.area) <= 0.25 * Math.max(_reported.area, info.area)) {
+                return;
+            }
+            _reported = info;
+            socket.emit('Media/broadcast/viewerInfo', info);
+        }
+
+        //measure upload bandwidth once, over the existing connection to the server, with random bytes
+        //(so compression cannot inflate the result): a round trip first, then 64 KB, then 512 KB if fast
+        function measureUplink() {
+            if (!socket || typeof ArrayBuffer == 'undefined') return;
+            function payload(bytes) {
+                var buffer = new Uint8Array(bytes);
+                if (typeof crypto != 'undefined' && crypto.getRandomValues) {
+                    for (var i = 0; i < bytes; i += 65536) {
+                        crypto.getRandomValues(buffer.subarray(i, Math.min(bytes, i + 65536)));
+                    }
+                }
+                return buffer.buffer;
+            }
+            function send(bytes) {
+                return new Promise(function (resolve) {
+                    var data = payload(bytes);
+                    var done = false;
+                    var started = performance.now();
+                    var timer = setTimeout(function () {
+                        if (!done) { done = true; resolve(null); }
+                    }, 15000);
+                    socket.emit('Media/broadcast/uplinkProbe', data, function () {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(timer);
+                        resolve(performance.now() - started);
+                    });
+                });
+            }
+            send(256).then(function (rtt) {
+                if (rtt == null) return null;
+                return send(65536).then(function (t1) {
+                    if (t1 == null) return null;
+                    var small = 65536 * 8 / Math.max(1, t1 - rtt);
+                    if (t1 - rtt > 800) return small; //slow link: the small probe is enough
+                    return send(524288).then(function (t2) {
+                        return t2 == null ? small : 524288 * 8 / Math.max(1, t2 - rtt);
+                    });
+                });
+            }).then(function (kbps) {
+                if (!kbps) return;
+                _uplinkKbps = Math.round(kbps);
+                log('uplink measured: ' + _uplinkKbps + ' kbps');
+                reportViewerInfo(true);
+            });
+        }
+
+        /**
+         * Mark this viewer as waiting to speak. The server then moves it closest to the publisher,
+         * so it hears what is said with the least delay.
+         * @method setRequestedToSpeak
+         * @param {Boolean} requested
+         */
+        function setRequestedToSpeak(requested) {
+            _requestedToSpeak = !!requested;
+            reportViewerInfo(true);
+            if (app.videoQuality) app.videoQuality.refresh();
+        }
+
+        return {
+            start: start,
+            stop: stop,
+            downstreamHints: downstreamHints,
+            setRequestedToSpeak: setRequestedToSpeak,
+            uplinkKbps: function () { return _uplinkKbps; }
+        };
+    }());
 
     var initOrConnectWithNodeJs = function (callback) {
         log('initOrConnectWithNodeJs', callback);
@@ -3264,6 +3461,7 @@ window.WebRTCWebcastClient = function (options) {
 
     app.disconnect = function (switchRoom, byHumanAction) {
         log('broadcastClient.disconnect', app.id);
+        app.tree.stop();
 
         for (var p = roomParticipants.length - 1; p >= 0; p--) {
             if (options.mode == 'node' && !roomParticipants[p].isLocal) {

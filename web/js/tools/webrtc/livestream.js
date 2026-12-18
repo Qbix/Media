@@ -2959,7 +2959,7 @@
                     iFollowIdColor.className = 'media-livestream-video-webcast-stats-foll-col';
                     iFollowIdCon.appendChild(iFollowIdColor);
 
-                    Q.addScript('{{Media}}/js/tools/webrtc/broadcast.js', function () {
+                    Q.addScript(['{{Media}}/js/tools/webrtc/videoQuality.js', '{{Media}}/js/tools/webrtc/broadcast.js'], function () {
                         Q.req("Media/webcast", ["turnServers"], function (err, response) {
                             var msg = Q.firstErrorMessage(err, response && response.errors);
     

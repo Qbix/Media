@@ -3312,6 +3312,34 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
         }
 
+        var _compositeSizesTimer = null;
+
+        /**
+         * Reports, per remote video stream, the largest rectangle it is drawn into on the canvas.
+         * Senders then send at least that size (see Q.Media.WebRTC.VideoQuality.setExtraSizes).
+         * @method reportCompositeSizes
+         */
+        function reportCompositeSizes() {
+            var VideoQuality = Q.Media.WebRTC.VideoQuality;
+            if (!VideoQuality || !_activeScene) return;
+            var sizes = {};
+            var sources = _activeScene.visualSources || [];
+            for (let i = 0; i < sources.length; i++) {
+                let source = sources[i];
+                if (source.sourceType != 'webrtc' || source.kind != 'video' || source.active == false) continue;
+                if (!source.participant || source.participant.isLocal || !source.rect) continue;
+                let stream = source.mediaStream || (source.track && source.track.stream);
+                let width = source.rect.width || source.rect._width;
+                let height = source.rect.height || source.rect._height;
+                if (!stream || !width || !height) continue;
+                let previous = sizes[stream.id];
+                if (!previous || width * height > previous.width * previous.height) {
+                    sizes[stream.id] = { width: Math.round(width), height: Math.round(height) };
+                }
+            }
+            VideoQuality.setExtraSizes('livestreamComposer', sizes);
+        }
+
         function compositeVideosAndDraw() {
             log('compositeVideosAndDraw 0');
             log('compositeVideosAndDraw');
@@ -3320,6 +3348,11 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             if (!document.body.contains(_canvas)) document.body.appendChild(_canvas);
 
             _isActive = true;
+            //tell senders how large each remote video is drawn into the canvas, so they send at least
+            //that size whatever the call UI shows, and never pause a video that is on the canvas (videoQuality.js)
+            reportCompositeSizes();
+            if (_compositeSizesTimer) clearInterval(_compositeSizesTimer);
+            _compositeSizesTimer = setInterval(reportCompositeSizes, 1000);
             audioComposer.mix();
             updateActiveWebRTCLayouts();
 
@@ -4294,6 +4327,11 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             log('videoComposer: stop')
 
             _isActive = false;
+            if (_compositeSizesTimer) {
+                clearInterval(_compositeSizesTimer);
+                _compositeSizesTimer = null;
+            }
+            if (Q.Media.WebRTC.VideoQuality) Q.Media.WebRTC.VideoQuality.setExtraSizes('livestreamComposer', null);
             
             if(_canvasRenderInterval){
                 Q.Media.stopRunWithSpecificFrameRate(_canvasRenderInterval);

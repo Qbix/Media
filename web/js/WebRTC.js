@@ -94,7 +94,6 @@
          * @param {Boolean} [_options.openLivestreamingOnStart] if true, livestreaming editor is opened right after WebRTC room is started
          */
         var _options = {
-            topology: 'auto',
             startWith: {
                 audio: true,
                 video: false
@@ -131,6 +130,7 @@
             webcastSettings: {
                 disconnectOnRoomSwitch: false
             },
+            videoQuality: {}, //per-receiver video sizing; see Q.Media.WebRTC.VideoQuality.defaults
             onWebRTCRoomCreated: new Q.Event(),
             onWebRTCRoomEnded: new Q.Event(),
             onWebrtcControlsCreated: new Q.Event(),
@@ -159,7 +159,6 @@
         var _controls = null;
         var _controlsTool = null;
         var _roomsMedia = null;
-        var _limitedConferenceStage = null;
         var _layoutTool = null;
         var _roomStream = null;
         var _renderedScreens = [];
@@ -1418,7 +1417,8 @@
                         if(kind && kind != this.tracks[t].kind) continue;
                         let live = shouldBeLive ? track.mediaStreamTrack.readyState != 'ended' : true;
                         let streamIsActive = track.stream ? track.stream.active == true : false;
-                        let unmuted = shouldBeUnmuted ? track.mediaStreamTrack.muted == false : true;
+                        //a track this page paused because it was not displayed (videoQuality.js) is muted on purpose
+                        let unmuted = shouldBeUnmuted ? (track.mediaStreamTrack.muted == false || track.pausedByReceiver === true || track.replacedByTier === true) : true;
                         let enabled = shouldBeEnabled ? track.mediaStreamTrack.enabled == true : true;
                         if(live && streamIsActive && unmuted /*&& enabled*/) {
                             hasLiveTracks = true;
@@ -1676,6 +1676,8 @@
              */
             function updateLayout() {
                 if(webrtcSignalingLib == null) return;
+                //tiles change size: let senders know soon (videoQuality.js measures after a short delay)
+                if(webrtcSignalingLib.videoQuality) webrtcSignalingLib.videoQuality.refresh();
                 log('updateLayout, current mode is ', viewMode);
 
                 log('updateLayout, roomScreens', layoutState.defaultScreensMode, layoutState.currentScreensMode, roomScreens.length);
@@ -2693,6 +2695,10 @@
                 layoutState.previousScreensMode = layoutState.currentScreensMode;
                 layoutState.currentScreensMode = modeName;
                 layoutState.currentModeChangedByUser = changedByUserInteraction !== false;
+                //in these modes the layout enlarges whoever speaks, so recent speakers are kept at a standby size
+                if(webrtcSignalingLib && webrtcSignalingLib.videoQuality) {
+                    webrtcSignalingLib.videoQuality.setFollowSpeaker(modeName == 'loudest' || modeName == 'loudestExceptMe');
+                }
 
                 if (modeName != 'loudest' && modeName != 'loudestExceptMe') {
                     toggleLoudestScreenMode('disabled');
@@ -6514,44 +6520,37 @@
 
             stream.onMessage("Media/webrtc/globalPermissionsAdded").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onGlobalPermissionAdded(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onGlobalPermissionAdded(insturctions)
             });
 
             stream.onMessage("Media/webrtc/globalPermissionsRemoved").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onGlobalPermissionRemoved(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onGlobalPermissionRemoved(insturctions)
             });
 
             stream.onMessage("Media/webrtc/personalPermissionsAdded").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionAdded(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onPersonalPermissionAdded(insturctions)
             });
 
             stream.onMessage("Media/webrtc/personalPermissionsRemoved").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onPersonalPermissionUpdated(insturctions)
             });
 
             stream.onMessage("Media/webrtc/makeCohost").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onPersonalPermissionUpdated(insturctions)
             });
 
             stream.onMessage("Media/webrtc/resetPersonalPermissions").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onPersonalPermissionUpdated(insturctions)
             });
 
             stream.onMessage("Media/webrtc/addOrRemoveCohost").set(function (message) {
                 var insturctions = JSON.parse(message.instructions);
-                onPersonalPermissionUpdated(insturctions);
-                webrtcSignalingLib.refreshLimitedAccess();
+                onPersonalPermissionUpdated(insturctions)
             });
 
             function onGlobalPermissionAdded(insturctions) {
@@ -7313,10 +7312,12 @@
                 return getMediaStream(constrains);
             }
 
+            //"ideal" picks the closest mode the camera has (e.g. 1280x960 or 960x540) instead of failing
+            //and falling back to the browser default of 640x480
             var hdVideoConstraints = Object.assign(
                 {},
                 constrains.video === true ? {} : constrains.video,
-                { width: { exact: 1280 }, height: { exact: 720 } }
+                { width: { ideal: 1280 }, height: { ideal: 720 } }
             );
 
             return getMediaStream(Object.assign({}, constrains, { video: hdVideoConstraints }))
@@ -7373,7 +7374,7 @@
                             cameraIsNotAllowed = true;
                         }
 
-                        if(screensharingTracks.length != 0 && (_options.topology==='limited'||!module.hasPermission('screen'))) {
+                        if(screensharingTracks.length != 0 && !module.hasPermission('screen')) {
                             for(let t in screensharingTracks) {
                                 screensharingTracks[t].stop();
                                 streams[s].removeTrack(screensharingTracks[t]);
@@ -7408,7 +7409,6 @@
                     mode:'node',
                     useAsLibrary: true,
                     socket: Q.Socket,
-                    topology: _options.topology,
                     nodeServer: socketServer,
                     roomName: roomId,
                     roomStartTime: roomStartTime,
@@ -7429,14 +7429,11 @@
                     debug: _debug,
                     useCordovaPlugins: _options.useCordovaPlugins,
                     useCanvasForVideo: useCanvasForVideo,
+                    videoQuality: _options.videoQuality,
                     logger: appDebug.createLogMethod('app.js')
                 });
 
                 bindConferenceEvents(webrtcSignalingLib);
-                if (_options.topology === 'limited' && Q.Media.WebRTC.LimitedConferenceStage) {
-                    if (_limitedConferenceStage) _limitedConferenceStage.close();
-                    _limitedConferenceStage = new Q.Media.WebRTC.LimitedConferenceStage({app:webrtcSignalingLib,container:_roomsMedia});
-                }
                 log('initWithNodeServer: initConference: start init');
 
                 webrtcSignalingLib.init(function (app) {
@@ -7638,49 +7635,27 @@
                 return null;
             };
 
-            // Load the experimental subclass only when explicitly requested.
-            function initSelectedTransport() {
-                if (_options.topology !== 'limited') return initConference();
-                if (Q.Media.WebRTC.LimitedConferenceStage) return initConference();
-                Q.addScript([
-                    '{{Media}}/js/tools/webrtc/LimitedTransport.js',
-                    '{{Media}}/js/tools/webrtc/LimitedStage.js',
-                    '{{Media}}/js/tools/webrtc/LimitedSnapshots.js'
-                ], function () {
-                    Q.addScript('{{Media}}/js/tools/webrtc/LimitedStageView.js', function () {
-                        Q.addScript('{{Media}}/js/tools/webrtc/LimitedConferenceStage.js', function () {
-                            Q.addStylesheet('{{Media}}/css/tools/webrtc/limitedStage.css', initConference);
-                        });
-                    });
-                });
-            }
-
             if(findScript('{{Media}}/js/tools/webrtc/app.js')) {
                 log('initWithNodeServer: app.js exists');
 
-                if (_options.topology !== 'mesh' && !Q.Media.WebRTC.DirectedTransport) {
-                    Q.addScript('{{Media}}/js/tools/webrtc/BroadcastTracks.js', function () {
-                        Q.addScript('{{Media}}/js/tools/webrtc/DirectedTransport.js', initSelectedTransport);
-                    });
-                } else initSelectedTransport();
+                initConference();
             } else {
                 log('initWithNodeServer: add app.js');
-                Q.addScript('{{Media}}/js/tools/webrtc/BroadcastTracks.js', function () {
-                    Q.addScript([
-                        '{{Media}}/js/tools/webrtc/IndexedDbAPI.js',
-                        '{{Media}}/js/tools/webrtc/EventSystem.js',
-                        "{{Media}}/js/tools/webrtc/DirectedTransport.js",
-                        "{{Media}}/js/tools/webrtc/app.js",
-                        "{{Media}}/js/tools/webrtc/HackTimer.js",
-                        "https://accounts.google.com/gsi/client",
-                    ], function () {
-                        import(Q.url('{{Media}}/js/tools/webrtc/mediabunny.js')).then((Mediabunny) => {
-                            Media.WebRTC.Mediabunny = Mediabunny;
-                            Media.WebRTC.Mediabunny.registerUnthrottledTimerWorker(Q.url('{{Media}}/js/tools/webrtc/mediabunnyWorker.js'));
-                            //Media.WebRTC.Mediabunny.registerMediaStreamTrackProcessorWorker(Q.url('{{Media}}/js/tools/webrtc/mediaBunnyTrackProcessorWorker.js'));
-                            initSelectedTransport();
-                        })
-                    });
+                Q.addScript([
+                    '{{Media}}/js/tools/webrtc/IndexedDbAPI.js',
+                    '{{Media}}/js/tools/webrtc/EventSystem.js',
+                    "{{Media}}/js/tools/webrtc/videoQuality.js",
+                    "{{Media}}/js/tools/webrtc/tierStreams.js",
+                    "{{Media}}/js/tools/webrtc/app.js",
+                    "{{Media}}/js/tools/webrtc/HackTimer.js",
+                    "https://accounts.google.com/gsi/client",
+                ], function () {
+                    import(Q.url('{{Media}}/js/tools/webrtc/mediabunny.js')).then((Mediabunny) => {
+                        Media.WebRTC.Mediabunny = Mediabunny;
+                        Media.WebRTC.Mediabunny.registerUnthrottledTimerWorker(Q.url('{{Media}}/js/tools/webrtc/mediabunnyWorker.js'));
+                        //Media.WebRTC.Mediabunny.registerMediaStreamTrackProcessorWorker(Q.url('{{Media}}/js/tools/webrtc/mediaBunnyTrackProcessorWorker.js'));
+                        initConference();
+                    })
                 });
             }
 
@@ -8479,7 +8454,6 @@
                 clearTimeout(appDebug.sendReportsInterbal);
             }
             _roomStream.leave();
-            if(_limitedConferenceStage) { _limitedConferenceStage.close(); _limitedConferenceStage=null; }
             if(webrtcSignalingLib) webrtcSignalingLib.disconnect(null, byLocalUser);
 
             var socket = Q.Socket.get('/webrtc', Q.nodeUrl({webrtc: true}));

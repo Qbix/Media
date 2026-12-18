@@ -85,15 +85,347 @@ function WebcastServer(socket) {
         }
     }
 
+    // Fan-out of the relay tree. Every hop decodes and re-encodes (or re-sends) the stream, so a
+    // shallow tree means less delay and less quality loss. Configure in Media/webrtc/broadcast.
+    var _treeConfig = Q.Config.get(['Media', 'webrtc', 'broadcast'], {}) || {};
+    function _cfg(name, fallback) {
+        return _treeConfig[name] != null ? _treeConfig[name] : fallback;
+    }
+
+    /**
+     * The relay tree of one room. Viewers closest to the publisher should be, in this order:
+     * those who asked to speak (they hear what is said with the least delay and can reply in real time),
+     * those with more upload (they can feed 2 or 3 viewers, which keeps the tree shallow),
+     * and those who show the stream larger (sizes then only shrink going down, so no viewer
+     * downloads or re-encodes a larger stream than it shows just to pass it on).
+     * New viewers take the free slot closest to the publisher; every few seconds the tree makes at most
+     * one move toward that order. A move attaches the new connection first and closes the old one
+     * a few seconds later, so the picture does not stop.
+     * @class Tree
+     * @private
+     */
+    var Tree = {};
+
+    Tree.capacityOf = function (room, p) {
+        if (p.role == 'publisher') return room.maxRootChildren;
+        if (p.uplinkKbps != null) {
+            return Math.max(0, Math.min(room.maxRelayChildren, Math.floor(p.uplinkKbps * 0.8 / room.streamKbps)));
+        }
+        var type = p.info && p.info.connectionType;
+        if (type == 'cellular') return room.maxMobileChildren;
+        if (type == 'wifi' || type == 'ethernet') return room.maxChildren;
+        if (p.info && p.info.isMobile) return room.maxMobileChildren;
+        return room.maxChildren;
+    };
+
+    Tree.alive = function (room, p) {
+        return !!p && p.online !== false && room.participants.indexOf(p) != -1;
+    };
+
+    // whether ancestor relays (directly or not) to p; follows every donor, since a viewer being moved has two for a moment
+    Tree.isAncestor = function (ancestor, p) {
+        var seen = [];
+        var stack = (p.donors || []).slice();
+        while (stack.length) {
+            var d = stack.pop();
+            if (d == ancestor) return true;
+            if (seen.indexOf(d) != -1) continue;
+            seen.push(d);
+            stack.push.apply(stack, d.donors || []);
+        }
+        return false;
+    };
+
+    // hops from p up to the top of its branch, and whether that top is a live publisher
+    Tree.pathToRoot = function (room, p) {
+        var depth = 0;
+        var current = p;
+        var seen = [];
+        while (current.donors && current.donors.length && seen.indexOf(current) == -1) {
+            seen.push(current);
+            current = current.donors[0];
+            depth++;
+        }
+        return { depth: depth, reachesPublisher: current.role == 'publisher' && Tree.alive(room, current) };
+    };
+
+    Tree.attach = function (donor, receiver) {
+        log('tree: attach ' + receiver.id + ' <- ' + donor.id);
+        donor.receivers.push(receiver);
+        receiver.donors.push(donor);
+        broadcastNamespace.to(donor.id).emit('Media/broadcast/participantConnected', {
+            broadcastRole: 'receiver',
+            username: receiver.username,
+            sid: receiver.id,
+            info: receiver.info,
+            fromSid: receiver.id
+        });
+    };
+
+    Tree.detach = function (donor, receiver) {
+        log('tree: detach ' + receiver.id + ' <- ' + donor.id);
+        var i = donor.receivers.indexOf(receiver);
+        if (i != -1) donor.receivers.splice(i, 1);
+        i = receiver.donors.indexOf(donor);
+        if (i != -1) receiver.donors.splice(i, 1);
+        broadcastNamespace.to(donor.id).emit('Media/broadcast/detach', { sid: receiver.id });
+        broadcastNamespace.to(receiver.id).emit('Media/broadcast/detach', { sid: donor.id });
+    };
+
+    // the best place for a viewer: the free slot closest to the publisher on a branch that reaches it,
+    // preferring participants with more slots, then fewer viewers already. Unless strict, when every slot
+    // is taken a participant with at least one slot may take one viewer more than its slots, so nobody
+    // waits; moves made only to improve the order are strict.
+    Tree.bestSlot = function (room, receiver, exclude, strict) {
+        var pick = function (overflow) {
+            var best = null;
+            for (var i = 0; i < room.participants.length; i++) {
+                var p = room.participants[i];
+                if (p == receiver || p == exclude || !Tree.alive(room, p) || Tree.isAncestor(receiver, p)) continue;
+                var cap = Tree.capacityOf(room, p);
+                var limit = overflow ? (cap > 0 ? cap + 1 : 0) : cap;
+                if (p.receivers.length >= limit) continue;
+                var path = Tree.pathToRoot(room, p);
+                if (!path.reachesPublisher) continue;
+                var c = { participant: p, depth: path.depth, cap: cap, load: p.receivers.length };
+                if (!best || c.depth < best.depth
+                    || (c.depth == best.depth && c.cap > best.cap)
+                    || (c.depth == best.depth && c.cap == best.cap && c.load < best.load)) {
+                    best = c;
+                }
+            }
+            return best;
+        };
+        return pick(false) || (strict ? null : pick(true));
+    };
+
+    Tree.findDonor = function (room, receiver) {
+        var best = Tree.bestSlot(room, receiver, null);
+        if (!best) {
+            log('tree: no slot yet; waiting', receiver.id);
+            return false;
+        }
+        Tree.attach(best.participant, receiver);
+        return true;
+    };
+
+    // places waiting viewers (no donor) breadth-first under start, so the free slots closest to the
+    // publisher are filled first and the tree stays shallow
+    Tree.findReceiver = function (room, start) {
+        var queue = [start];
+        var visited = [];
+        while (queue.length) {
+            var donor = queue.shift();
+            if (visited.indexOf(donor) != -1) continue;
+            visited.push(donor);
+            var waiting = room.participants.filter(function (p) {
+                return p != donor && p.role == 'receiver' && p.donors.length == 0 && Tree.alive(room, p) && !Tree.isAncestor(p, donor);
+            }).sort(function (a, b) {
+                return Tree.compare(room, b, a); //highest priority first
+            });
+            for (var w = 0; w < waiting.length && donor.receivers.length < Tree.capacityOf(room, donor); w++) {
+                Tree.attach(donor, waiting[w]);
+            }
+            for (var r = 0; r < donor.receivers.length; r++) {
+                queue.push(donor.receivers[r]);
+            }
+        }
+    };
+
+    Tree.priority = function (room, p) {
+        return { speak: p.speak ? 1 : 0, capacity: Tree.capacityOf(room, p), area: p.wantsArea || 0 };
+    };
+
+    // positive if a should be closer to the publisher than b
+    Tree.compare = function (room, a, b) {
+        var x = Tree.priority(room, a);
+        var y = Tree.priority(room, b);
+        return (x.speak - y.speak) || (x.capacity - y.capacity) || (x.area - y.area);
+    };
+
+    // whether child should trade places with the participant feeding it: a clear difference only,
+    // since every move costs a reconnect
+    Tree.outranks = function (room, child, parent) {
+        var a = Tree.priority(room, child);
+        var b = Tree.priority(room, parent);
+        if (a.speak != b.speak) return a.speak > b.speak;
+        if (a.capacity != b.capacity) return a.capacity > b.capacity;
+        return a.area > 0 && b.area > 0 && a.area >= 2 * b.area;
+    };
+
+    // runs steps one after another, swapStepMs apart, while every participant involved is still there
+    Tree.steps = function (room, people, steps) {
+        room.moving++;
+        var i = 0;
+        var next = function () {
+            for (var k = 0; k < people.length; k++) {
+                if (!Tree.alive(room, people[k])) {
+                    room.moving--;
+                    Tree.repair(room);
+                    return;
+                }
+            }
+            steps[i++]();
+            if (i < steps.length) {
+                setTimeout(next, room.swapStepMs);
+            } else {
+                room.moving--;
+            }
+        };
+        next();
+    };
+
+    // move a viewer (with everyone below it) under another participant
+    Tree.move = function (room, p, newDonor) {
+        var oldDonor = p.donors[0];
+        p.movedAt = Date.now();
+        log('tree: move ' + p.id + ' from ' + (oldDonor && oldDonor.id) + ' to ' + newDonor.id);
+        Tree.steps(room, [p, newDonor], [
+            function () { Tree.attach(newDonor, p); },
+            function () { if (oldDonor && p.donors.indexOf(oldDonor) != -1) Tree.detach(oldDonor, p); }
+        ]);
+    };
+
+    // child takes parent's place; parent then receives from child. The order never forms a loop:
+    // child gets the grandparent's stream before it stops receiving from parent, and only then
+    // starts feeding parent. If child has no slot left for parent, its lowest-priority viewer moves
+    // under parent, which just freed the slot child used.
+    Tree.swap = function (room, parent, child) {
+        var grand = parent.donors[0];
+        if (!grand) return;
+        var handOff = null;
+        if (child.receivers.length + 1 > Tree.capacityOf(room, child)) {
+            handOff = child.receivers.slice().sort(function (a, b) { return Tree.compare(room, a, b); })[0] || null;
+            if (!handOff || Tree.capacityOf(room, parent) < 1) return;
+        }
+        parent.movedAt = child.movedAt = Date.now();
+        if (handOff) handOff.movedAt = parent.movedAt;
+        log('tree: swap ' + child.id + ' above ' + parent.id + (handOff ? ', ' + handOff.id + ' moves under ' + parent.id : ''));
+        var people = handOff ? [parent, child, grand, handOff] : [parent, child, grand];
+        Tree.steps(room, people, [
+            function () { Tree.attach(grand, child); },
+            function () {
+                Tree.detach(parent, child);
+                Tree.attach(child, parent);
+                if (handOff) Tree.attach(parent, handOff);
+            },
+            function () {
+                Tree.detach(grand, parent);
+                if (handOff) Tree.detach(child, handOff);
+            }
+        ]);
+    };
+
+    // a viewer waiting to speak takes the place of a viewer closer to the publisher that feeds nobody;
+    // that viewer then takes the best free slot (often the one the speaker left)
+    Tree.exchangeWithLeaf = function (room, speaker, settled) {
+        var depth = Tree.pathToRoot(room, speaker).depth;
+        var best = null;
+        room.participants.forEach(function (leaf) {
+            if (leaf == speaker || leaf.speak || leaf.receivers.length || !settled(leaf)) return;
+            var donor = leaf.donors[0];
+            if (Tree.isAncestor(speaker, donor) || donor == speaker) return;
+            var d = Tree.pathToRoot(room, leaf).depth;
+            if (d + 1 >= depth) return;
+            if (!best || d < best.depth || (d == best.depth && Tree.compare(room, leaf, best.leaf) < 0)) {
+                best = { leaf: leaf, donor: donor, depth: d };
+            }
+        });
+        if (!best) return false;
+        var leaf = best.leaf;
+        var newDonor = best.donor;
+        var oldDonor = speaker.donors[0];
+        speaker.movedAt = leaf.movedAt = Date.now();
+        log('tree: ' + speaker.id + ' (waiting to speak) takes the place of ' + leaf.id);
+        Tree.steps(room, [speaker, leaf, newDonor], [
+            function () { Tree.attach(newDonor, speaker); },
+            function () {
+                if (oldDonor && speaker.donors.indexOf(oldDonor) != -1) Tree.detach(oldDonor, speaker);
+                var slot = Tree.bestSlot(room, leaf, newDonor);
+                if (slot) Tree.attach(slot.participant, leaf);
+            },
+            function () {
+                if (leaf.donors.length > 1 || leaf.donors[0] != newDonor) Tree.detach(newDonor, leaf);
+            }
+        ]);
+        return true;
+    };
+
+    // after an interrupted move: everyone without a donor looks for one
+    Tree.repair = function (room) {
+        room.participants.forEach(function (p) {
+            if (p.role == 'receiver' && p.donors.length == 0 && Tree.alive(room, p)) Tree.findDonor(room, p);
+        });
+    };
+
+    // a participant that measured less upload than the viewers it already feeds hands the extra ones on
+    Tree.shed = function (room, p) {
+        var extra = p.receivers.length - Tree.capacityOf(room, p);
+        if (extra <= 0) return;
+        var byPriority = p.receivers.slice().sort(function (a, b) { return Tree.compare(room, a, b); });
+        for (var i = 0; i < extra && i < byPriority.length; i++) {
+            var r = byPriority[i];
+            var slot = Tree.bestSlot(room, r, p);
+            if (slot) Tree.move(room, r, slot.participant);
+        }
+    };
+
+    // one step toward the preferred order, at most once per interval
+    Tree.reorder = function (room) {
+        if (room.moving > 0 || !room.isActive || !Tree.alive(room, room.publisherParticipant)) return;
+        var now = Date.now();
+        var settled = function (p) {
+            return p.role == 'receiver' && Tree.alive(room, p) && p.donors.length == 1
+                && now - (p.connectedTime || 0) > room.settleMs && now - (p.movedAt || 0) > room.minStayMs;
+        };
+        // 1. a viewer waiting to speak moves to a free slot closer to the publisher
+        var speakers = room.participants.filter(function (p) { return p.speak && settled(p); });
+        for (var i = 0; i < speakers.length; i++) {
+            var s = speakers[i];
+            var depth = Tree.pathToRoot(room, s).depth;
+            var slot = Tree.bestSlot(room, s, s.donors[0], true);
+            if (slot && slot.depth + 1 < depth) {
+                Tree.move(room, s, slot.participant);
+                return;
+            }
+        }
+        // ... or takes the place of a viewer closer to the publisher that feeds nobody
+        for (i = 0; i < speakers.length; i++) {
+            if (Tree.exchangeWithLeaf(room, speakers[i], settled)) return;
+        }
+        // 2. a viewer that clearly outranks the one feeding it trades places with it, closest to the publisher first
+        var best = null;
+        room.participants.forEach(function (c) {
+            if (!settled(c)) return;
+            var parent = c.donors[0];
+            if (!settled(parent)) return; //never the publisher
+            if (Tree.capacityOf(room, c) < 1) return; //child must be able to feed its parent
+            if (!Tree.outranks(room, c, parent)) return;
+            var d = Tree.pathToRoot(room, parent).depth;
+            if (!best || d < best.depth) best = { parent: parent, child: c, depth: d };
+        });
+        if (best) Tree.swap(room, best.parent, best.child);
+    };
+
     Broadcast.Room = function (id) {
         this.id = id;
         this.isActive = true;
         this.roomPublisherId = id;
         this.publisherParticipant = null;
         this.participants = [];
-        this.maxRootChildren = 2;
         this.parallelWebcast = null;
-        this.maxChildren = 1;
+        this.maxRootChildren = _cfg('maxRootChildren', 2);      // viewers fed by the publisher
+        this.maxChildren = _cfg('maxChildren', 2);              // viewers fed by a viewer on wifi or ethernet, until its upload is measured
+        this.maxMobileChildren = _cfg('maxMobileChildren', 1);  // same, on a cellular connection or a phone
+        this.maxRelayChildren = _cfg('maxRelayChildren', 3);    // most viewers one viewer may feed, however fast its upload
+        this.streamKbps = _cfg('streamKbps', 1700);             // upload one relayed copy needs; measured upload / this = slots
+        this.reorderIntervalMs = _cfg('reorderIntervalMs', 5000);
+        this.swapStepMs = _cfg('swapStepMs', 3000);             // make-before-break: new connection runs this long before the old one closes
+        this.minStayMs = _cfg('minStayMs', 30000);              // a viewer is not moved again sooner than this
+        this.settleMs = _cfg('settleMs', 10000);                // nor in its first seconds, before it reported its size and upload
+        this.moving = 0;                                        // moves in progress
+        var room = this;
+        this.reorderTimer = setInterval(function () { Tree.reorder(room); }, this.reorderIntervalMs);
         this.addParticipant = function (participant) {
             let participantExists;
             for (let p in this.participants) {
@@ -133,6 +465,10 @@ function WebcastServer(socket) {
         }
         this.remove = function () {
             log('close room');
+            if (this.reorderTimer) {
+                clearInterval(this.reorderTimer);
+                this.reorderTimer = null;
+            }
 
             var room = this;
             for (var i = Broadcast.rooms.length - 1; i >= 0; i--) {
@@ -369,66 +705,36 @@ function WebcastServer(socket) {
             }   
         });
 
-        function findReceiver(donorParticipant) {
-            log('PUBLISHER CONNECTING: findReceiver ', donorParticipant.id);
-            for (let p in broadcastRoom.participants) {
-                log('PUBLISHER CONNECTING: findReceiver ... donors ', broadcastRoom.participants[p].role, broadcastRoom.participants[p].donors.length);
-                if(donorParticipant.id == broadcastRoom.participants[p].id) {
-                    log('PUBLISHER CONNECTING: findReceiver: skip myself');
-                    continue;
-                }
-                if (broadcastRoom.participants[p].role == 'receiver' && broadcastRoom.participants[p].donors.length == 0) {
-                    log('PUBLISHER CONNECTING: receiver found ', broadcastRoom.participants[p].id);
-                    donorParticipant.receivers.push(broadcastRoom.participants[p]);
-                    broadcastRoom.participants[p].donors.push(donorParticipant);
-
-                    broadcastNamespace.to(donorParticipant.id).emit('Media/broadcast/participantConnected', {
-                        broadcastRole: 'receiver',
-                        sid: broadcastRoom.participants[p].id,
-                        info: broadcastRoom.participants[p].info,
-                        fromSid: broadcastRoom.participants[p].id
-                    });
-
-                    findReceiver(broadcastRoom.participants[p]);
-
-                    if ((donorParticipant.role == 'receiver' && donorParticipant.receivers == broadcastRoom.maxChildren) ||
-                        (donorParticipant.role == 'publisher' && donorParticipant.receivers == broadcastRoom.maxRootChildren)) {
-                        break;
-                    }
-                }
-            }
+        function findReceiver(startParticipant) {
+            return Tree.findReceiver(broadcastRoom, startParticipant);
         }
 
         function findDonor(receiverParticipant) {
-            log('findDonor', receiverParticipant.id);
-            for (let p in broadcastRoom.participants) {
-                var roomParticipant = broadcastRoom.participants[p];
-                if (roomParticipant == receiverParticipant || amIParentOf(roomParticipant, receiverParticipant)) continue;
-                log('findDonor: searching ...', roomParticipant.receivers.length, broadcastRoom.maxChildren, roomParticipant.role, roomParticipant.receivers[0] ? roomParticipant.receivers[0].id : null);
-
-                if (((roomParticipant.role == 'receiver' && roomParticipant.donors.length != 0 && roomParticipant.receivers.length < broadcastRoom.maxChildren))
-                    || (roomParticipant.role == 'publisher' && roomParticipant.receivers.length < broadcastRoom.maxRootChildren)) {
-                    log('findDonor: donor found', roomParticipant.id);
-
-                    //askPermissionToConnect(roomParticipant).then(answer => {
-                    //log('askPermissionToConnect answer', answer);
-                    //if(answer === true) {
-                    broadcastNamespace.to(roomParticipant.id).emit('Media/broadcast/participantConnected', {
-                        broadcastRole: 'receiver',
-                        username: receiverParticipant.username,
-                        sid: receiverParticipant.id,
-                        info: receiverParticipant.info,
-                        fromSid: receiverParticipant.id
-                    });
-                    roomParticipant.receivers.push(receiverParticipant);
-                    receiverParticipant.donors.push(roomParticipant);
-                    //}
-                    //})
-
-                    break;
-                }
-            }
+            return Tree.findDonor(broadcastRoom, receiverParticipant);
         }
+
+        // what a viewer reports about itself: the size it (and everyone below it) shows the stream at,
+        // whether it asked to speak, and its upload, measured once when it joined
+        socket.on('Media/broadcast/viewerInfo', function (info) {
+            if (!localParticipant || !info || !broadcastRoom) return;
+            var capacityBefore = Tree.capacityOf(broadcastRoom, localParticipant);
+            if (info.uplinkKbps != null && localParticipant.uplinkKbps == null) {
+                localParticipant.uplinkKbps = +info.uplinkKbps; //assumed to hold for the rest of the call
+            }
+            if (info.area != null) localParticipant.wantsArea = +info.area;
+            if (info.speak != null) localParticipant.speak = !!info.speak;
+            var capacity = Tree.capacityOf(broadcastRoom, localParticipant);
+            log('viewerInfo', localParticipant.id, info, 'slots', capacity);
+            if (capacity < capacityBefore) Tree.shed(broadcastRoom, localParticipant);
+            if (localParticipant.role == 'receiver' && localParticipant.donors.length == 0) findDonor(localParticipant);
+            var publisher = broadcastRoom.publisherParticipant;
+            if (capacity > capacityBefore && Tree.alive(broadcastRoom, publisher)) findReceiver(publisher);
+        });
+
+        // upload measurement: the viewer times how long the server takes to acknowledge a block of bytes
+        socket.on('Media/broadcast/uplinkProbe', function (data, ack) {
+            if (typeof ack == 'function') ack(data ? (data.byteLength || data.length || 0) : 0);
+        });
 
         async function askPermissionToConnect(roomParticipant) {
             log('askPermissionToConnect', roomParticipant.id)
@@ -552,12 +858,19 @@ function WebcastServer(socket) {
                 }
             });*/
 
+            localParticipant.online = false;
             localParticipant.removeFromRoom();
             log('WEBCAST DISCONNECT localParticipant', localParticipant.role);
 
             if (localParticipant.role != 'publisher') {
+                //viewers this one relayed to find new donors, closest to the publisher first
                 for (let r in localParticipant.receivers) {
                     findDonor(localParticipant.receivers[r])
+                }
+                //the slot this viewer held is free now; give it to anyone still waiting
+                var publisher = broadcastRoom.publisherParticipant;
+                if (publisher && publisher.online !== false && broadcastRoom.participants.indexOf(publisher) != -1) {
+                    findReceiver(publisher);
                 }
             } else if (localParticipant.role == 'publisher') {
                 //log('ROOMS BEFORE', socket.adapter.rooms);
@@ -619,11 +932,12 @@ function WebcastServer(socket) {
                         //do not send Media/livestream/stop message when rtmp lives are active
                         if(!otherLives || (Array.isArray(otherLives) && otherLives.length == 0)) {
                             Q.plugins.Media.WebRTC.postLivestreamStartOrStopMessage('Media/livestream/stop', {
-                                streamToPostTo: stream, 
-                                asUserId: socket.livestreamStreamData.publisherId, 
+                                streamToPostTo: stream,
+                                asUserId: socket.livestreamStreamData.publisherId,
                                 cookie: socket.handshake.headers.cookie
                             }).then(function () {
-                                findReceiver(localParticipant);
+                                //the publisher has left, so nobody can be attached to it any more
+                                log('Media/livestream/stop posted');
                             }).catch(function (err) {
                                 console.error(err)
                                 log('Something went wrong when posting to stream with next publisherId and streamName', socket.livestreamStreamData.publisherId, socket.livestreamStreamData.streamName)
