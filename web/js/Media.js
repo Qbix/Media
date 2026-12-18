@@ -916,6 +916,79 @@
 
 	Q.Streams.Chat.extensions.push('Media/webrtc/chat', 'Media/card/chat', 'Media/chart/chat');
 
+	/**
+	 * Registry of things that can be added to a chat from the + menu as a
+	 * "visualization" (cards, charts...). The chat extensions register their
+	 * composers here and share a single "Visualizations" menu item that opens
+	 * a picker dialog, instead of each adding its own item to the menu.
+	 * @class Media.Visualizations
+	 * @static
+	 */
+	Media.Visualizations = {
+		items: [],
+		/**
+		 * @method register
+		 * @param {Object} item
+		 * @param {String} item.key Unique key, registering the same key again replaces it
+		 * @param {String} item.title Label shown in the picker
+		 * @param {String} [item.emoji] Emoji shown beside the label
+		 * @param {Number} [item.weight=0] Lower weights are listed first
+		 * @param {Function} item.handler Called when the user picks this item
+		 */
+		register: function (item) {
+			for (var i = 0; i < this.items.length; ++i) {
+				if (this.items[i].key === item.key) {
+					this.items[i] = item;
+					return;
+				}
+			}
+			this.items.push(item);
+		},
+		/**
+		 * Adds the one shared menu item to a Streams/chat tool. Safe to call
+		 * from several extensions, only the first call adds the item.
+		 * @method addMenuItem
+		 * @param {Q.Tool} chatTool The Streams/chat tool
+		 */
+		addMenuItem: function (chatTool) {
+			var viz = this;
+			return chatTool.addMenuItem('visualizations', {
+				title:     'Visualizations',
+				emoji:     '📊',
+				className: 'Media_visualizations_chat',
+				handler:   function () { viz.pick(); }
+			});
+		},
+		/**
+		 * Opens the dialog listing all registered visualizations
+		 * @method pick
+		 */
+		pick: function () {
+			var $list = $('<ul class="Media_card_picker"></ul>');
+			var items = this.items.map(function (item, i) {
+				return { item: item, i: i };
+			}).sort(function (a, b) {
+				return ((a.item.weight || 0) - (b.item.weight || 0)) || (a.i - b.i);
+			});
+			Q.each(items, function (j, entry) {
+				var item = entry.item;
+				$('<li class="Media_card_picker_item"></li>')
+					.append($('<span class="Media_card_picker_emoji"></span>').text(item.emoji || ''))
+					.append($('<span class="Media_card_picker_title"></span>').text(item.title))
+					.on(Q.Pointer.fastclick, function () {
+						Q.Dialogs.pop();
+						item.handler();
+					})
+					.appendTo($list);
+			});
+			Q.Dialogs.push({
+				title: 'Visualizations',
+				className: 'Media_card_picker_dialog',
+				content: $list
+			});
+		}
+	};
+
 	Q.Template.set('Media/chat/webrtc/available',
 		'<div class="Streams_chat_webrtc_available">'+
 		'	{{{avatar}}} {{text}}'+
