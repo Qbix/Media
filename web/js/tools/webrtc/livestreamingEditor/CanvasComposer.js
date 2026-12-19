@@ -1,7 +1,7 @@
-Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
-    var getOptions = function () {
+Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {          
+    function getOptions() {
         return tool.webrtcSignalingLib && tool.webrtcSignalingLib.getOptions()
-    }                    
+    }        
     var _composerIsActive = false;
     var _canvas = null;
     var _canvasMediStream = null;
@@ -14,14 +14,29 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
     var _scenes = [];
     var _activeScene = null;
+    var _sources = new Map();
+    var _webrtcUsers = new Map();
+    var _participantOrder = [];
+    
     var _defaultScene = null;
     var _globalAudioSources = [];
     var _webrtcAudioConnectedToDest = {};
+
+    var _sceneTransition = null
+
+    var _transitionData = {
+        sceneFrom: null,
+        sceneTo: null,
+        transitionSceneItems: new Map()
+    };
+
+    var _size = {width:1920, height: 1080};
 
     var Scene = function () {
         var sceneInstance = this;
         this.id = generateId();
         this.title = null;
+        this.sceneItems = [];
         this.sources = []; //usual user's visual and audio sources. This array corresponds to the list of sources in user's interface.
         this.removedWebrtcSources = []; //for tracking which sources were removed from canvas
         this.visualSources = []; //this array contains list onf visual sources from this.sources array. Any changes regarding visual sources in this.sources will cause changes in this.visualSources.
@@ -36,6 +51,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         this.eventDispatcher.on('sourceRemoved', updateVisualSourcesOrdering)
         this.eventDispatcher.on('sourceMoved', updateVisualSourcesOrdering)
         this.eventDispatcher.on('webrtcLayoutUpdated', updateVisualSourcesOrdering)
+        this.updateVisualSourcesOrdering = updateVisualSourcesOrdering;
 
         function updateVisualSourcesOrdering() {
             //log('updateVisualSourcesOrdering START', sceneInstance.sources);
@@ -43,18 +59,23 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
             //get all visual sourcesa
             //for(let i = sceneInstance.sources.length - 1; i >= 0; i--) {
-            for(let i in sceneInstance.sources) {
-                let source = sceneInstance.sources[i];
+            for(let i in sceneInstance.sceneItems) {
+                let sceneItem = sceneInstance.sceneItems[i];
                 //log('updateVisualSourcesOrdering for', source);
 
-                if(source.sourceType == 'video' || source.sourceType == 'videoInput' || source.sourceType == 'image') {
-                    visualSources.push(source)
-                } else if (source.sourceType == 'group' && source.groupType == 'webrtc') {
+                if(sceneItem.source.sourceType == 'video' || sceneItem.source.sourceType == 'videoInput' || sceneItem.source.sourceType == 'image') {
+                    visualSources.push(sceneItem)
+                } else if (sceneItem.source.sourceType == 'group' && sceneItem.source.groupType == 'webrtc') {
                     //log('updateVisualSourcesOrdering: GROUP', source.sources[0], source.sources[1]);
 
-                    for(let c in source.sources) {
+                    const drawOrder = [...sceneItem.items.values()].sort((a, b) => b.currentZ() - a.currentZ());
+                    for(let c in drawOrder) {
                     //for(let c = source.sources.length - 1; c >= 0; c--) {
-                        visualSources.push(source.sources[c])
+                        if (drawOrder[c].isFinished()) {
+                            drawOrder[c].parentGroup.items.delete(drawOrder[c].key);   // fade finished → remove
+                            continue;
+                        }
+                        visualSources.push(drawOrder[c])
                         //log('updateVisualSourcesOrdering: GROUP FOR', visualSources[0], visualSources[1]);
 
                     }
@@ -68,10 +89,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
             //remove sources from rendering that are not in the list (but still are rendered) 
             for(let i = sceneInstance.visualSources.length - 1; i >= 0; i--) {
-                let source = sceneInstance.visualSources[i];
+                let sceneItem = sceneInstance.visualSources[i];
                 let sourceIsRemoved = true;
                 for (let c in visualSources) {
-                    if(source == visualSources[c]) {
+                    if(sceneItem == visualSources[c]) {
                         sourceIsRemoved = false;
                         break;
                     }
@@ -86,22 +107,22 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             //add sources to rendering (if it's new sources)
             //or change source's position in the rendering list (if source is already rendered)
             for (let s = visualSources.length - 1; s >= 0; s--) {
-                let source = visualSources[s];
+                let sceneItem = visualSources[s];
                 let sourceIsRenderedAtIndex = false;
                 for (let i in sceneInstance.visualSources) {
                     //log('updateVisualSourcesOrdering: for: for', source == sceneInstance.visualSources[i]);
 
-                    if(source == sceneInstance.visualSources[i]) {
+                    if(sceneItem == sceneInstance.visualSources[i]) {
                         sourceIsRenderedAtIndex = i;
                         break;
                     }
                 }
 
                 //log('updateVisualSourcesOrdering: for sourceIsRenderedAtIndex', sourceIsRenderedAtIndex);
-                if(sourceIsRenderedAtIndex === false && source.active == true) {
+                if(sourceIsRenderedAtIndex === false && sceneItem.active == true) {
                     //log('updateVisualSourcesOrdering: add new source at the end');
                     //sceneInstance.visualSources.unshift(source);
-                    sceneInstance.visualSources.splice(s, 0, source);
+                    sceneInstance.visualSources.splice(s, 0, sceneItem);
 
                 } else {
 
@@ -269,6 +290,57 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
 
             let prevSelectedScene = _activeScene;
+
+            // Groups of inactive scenes are not updated on participant changes (updateActiveWebRTCLayouts
+            // only touches the active scene), so bring the target scene's webrtc groups up to date first
+            // (instantly, duration 0). Otherwise its items are stale and nothing matches the current scene.
+            for (let i in sceneInstance.sceneItems) {
+                let item = sceneInstance.sceneItems[i];
+                if (item.source && item.source.sourceType == 'group' && item.source.groupType == 'webrtc') {
+                    videoComposer.updateWebRTCLayout(item, item.currentLayout, 0);
+                }
+            }
+            sceneInstance.updateVisualSourcesOrdering(); //flatten all scene items into one-level array
+
+            //Match items from both scenes into pairs
+
+            _transitionData.startTime = performance.now();
+            let matchedItems = new Map();
+            for(let i in _activeScene.visualSources) {
+                let fromItem = _activeScene.visualSources[i];
+                let toItem;
+                for (let t in sceneInstance.visualSources) {
+                    if(sceneInstance.visualSources[t].state === 'exiting') continue;
+                    if(sceneInstance.visualSources[t].source == fromItem.source) {
+                        toItem = sceneInstance.visualSources[t];
+                        break;
+                    }
+                }
+
+                if(!toItem) continue;
+                let transitionItem = new TweenItem(fromItem.source);
+                transitionItem.fromItem = fromItem;
+                transitionItem.toItem = toItem;
+                transitionItem.fromRect = copyRect(presentationRect(fromItem)); // where it is on screen now
+                transitionItem.startTime = _transitionData.startTime;
+                transitionItem.duration = SCENE_TRANSITION_DURATION;
+                matchedItems.set(fromItem, transitionItem);
+                matchedItems.set(toItem, transitionItem);
+            }
+
+            _transitionData.transitionSceneItems = matchedItems;
+            _transitionData.sceneFrom = _activeScene;
+            _transitionData.duration = SCENE_TRANSITION_DURATION;
+            _transitionData.sceneTo = sceneInstance;
+            console.log('_transitionData.transitionSceneItems', _transitionData.transitionSceneItems)
+
+            setTimeout(function () {
+                _transitionData.transitionSceneItems = new Map();
+                _transitionData.sceneFrom = null;
+                _transitionData.duration = null;
+                _transitionData.sceneTo = null;
+            }, _transitionData.duration);
+            
             _activeScene = sceneInstance;
 
             for(let i in _activeScene.sources) {
@@ -309,7 +381,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     var videoComposer = (function () {
         var _webrtcAudioGroup = null;
         var _availableWebRTCSources = [];
-        var _size = {width:1920, height: 1080};
         var _inputCtx = null;
         var _isActive = null;
         var _isRendering = false;
@@ -368,661 +439,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return _webrtcLayoutRect;
         }
 
-        var Source = function () {
-            this._id = null;
-            this.active = true;
-            this._name = null;
-            this.rect = null;
-            this.parentGroup = null;
-            this._color = null;
-            this.on = function (event, callback) {
-                if(this.eventDispatcher != null) this.eventDispatcher.on(event, callback)
-            };
-            this.params = {};
-        }
-
-        Object.defineProperties(Source.prototype, {
-            'name': {
-                'set': function(val) {
-                    this._name = val;
-                    if(this.eventDispatcher != null) this.eventDispatcher.dispatch('nameChanged', val)
-                },
-                'get': function() {
-                    return this._name;
-                }
-            },
-            'caption': {
-                'set': function(val) {
-                    this._caption = val;
-                    if(this.eventDispatcher != null) this.eventDispatcher.dispatch('captionChanged', val)
-                },
-                'get': function() {
-                    return this._caption;
-                }
-            },
-            'color': {
-                'get': function () {
-                    if(this._color != null) return this._color;
-                    var letters = '0123456789ABCDEF';
-                    var color = '#';
-                    for (let i = 0; i < 6; i++) {
-                        color += letters[Math.floor(Math.random() * 16)];
-                    }
-                    this._color = color;
-                    return color;
-                }
-            },
-            'rect': {
-                'set': function(value) {
-                    this._rect = value;
-                    if(this.eventDispatcher != null) this.eventDispatcher.dispatch('rectChanged')
-                },
-                'get': function() {
-                    return this._rect;
-                }
-            },
-            'id': {
-                'set': function(value) {
-                    this._id = value;
-                },
-                'get': function() {
-                    if(this._id == null) {
-                        this._id = generateId();
-                    }
-                    return this._id;
-                }
-            }
-        });
-
-        var ImageSource = function () {
-            var imageInstance = this;
-            this.imageInstance = null;
-            this.link = null;
-            this.sourceType = 'image';
-            this.rect = {
-                _width:null,
-                _height:null,
-                _x:null,
-                _y:null,
-                set x(value) {
-                    this._x = value;
-                    if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                },
-                set y(value) {
-                    this._y = value;
-                    if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                },
-                set width(value) {
-                    this._width = value;
-                    if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                },
-                set height(value) {
-                    this._height = value;
-                    if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                },
-                get x() {return this._x;},
-                get y() {return this._y;}
-            };
-            this.updateRect = function (width, height, x, y) {
-                this.rect._width = width;
-                this.rect._height = height;
-                this.rect._x = x;
-                this.rect._y = y;
-            };
-
-            this.eventDispatcher = new EventSystem();
-
-            Object.defineProperties(this.rect, {
-                'x': {
-                    'set': function(value) {
-                        this._x = value;
-                        if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                },
-                'y': {
-                    'set': function(value) {
-                        this._y = value;
-                        if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                },
-                'width': {
-                    'set': function(value) {
-                        this._width = value;
-                        if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                },
-                'height': {
-                    'set': function(value) {
-                        this._height = value;
-                        if(imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                }
-            });
-        }
-
-        ImageSource.prototype = new Source();
-
-        var VideoSource = function () {
-            var videoInstance = this;
-            this.videoInstance = null;
-            this.link = null;
-            this.sourceType = 'video';
-            this.audioSourceNode = null;
-            this.rect = {
-                _width:null,
-                _height:null,
-                _x:null,
-                _y:null,
-                set x(value) {
-                    this._x = value;
-                    if(videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
-                },
-                set y(value) {
-                    this._y = value;
-                    if(videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
-                },
-                get x() {return this._x;},
-                get y() {return this._y;}
-            };
-            this.updateRect = function (width, height, x, y) {
-                this.rect._width = width;
-                this.rect._height = height;
-                this.rect._x = x;
-                this.rect._y = y;
-            };
-
-            this.setVolume = function (value) {
-                if (!this.gainNode) return;
-                this.gainNode.gain.value = value;
-                if (this.eventDispatcher != null) this.eventDispatcher.dispatch('volumeChanged', value);
-            };
-
-            this.eventDispatcher = new EventSystem();
-
-            Object.defineProperties(this.rect, {
-                'x': {
-                    'set': function(value) {
-                        this._x = value;
-                        if(videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                },
-                'y': {
-                    'set': function(value) {
-                        this._y = value;
-                        if(videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                },
-                'width': {
-                    'set': function(value) {
-                        this._width = value;
-                        if(videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                },
-                'height': {
-                    'set': function(value) {
-                        this._height = value;
-                        if(videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
-                    }
-                }
-            });
-        }
-        VideoSource.prototype = new Source();
-
-        var VideoInputSource = function () {
-            var instance = this;
-            this.mediaStream = null;
-            this.videoInstance = null;
-            this.sourceType = 'videoInput';
-            this.audioSourceNode = null;
-            this.rect = {
-                _width: null,
-                _height: null,
-                _x: null,
-                _y: null,
-                set x(value) {
-                    this._x = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                set y(value) {
-                    this._y = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                set width(value) {
-                    this._width = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                set height(value) {
-                    this._height = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                get x() { return this._x; },
-                get y() { return this._y; }
-            };
-            // original size of video
-            this.originalSize = {};
-            this.frameRate = null;
-            this.isScreensharing = false;
-
-            this.update = function (e) {
-                log('VideoInputSource update', e);
-                
-                if (instance.mediaStream != null && e.stream && e.stream != instance.mediaStream) {
-                    let tracks = instance.mediaStream.getTracks();
-                    for (let t in tracks) {
-                        tracks[t].stop();
-                    }
-
-                    instance.mediaStream = e.stream;
-                }
-                if (e.originalSize != null) {
-                    instance.originalSize = e.originalSize;
-                }
-                if (e.frameRate != null) {
-                    instance.frameRate = e.frameRate;
-                }
-                instance.name = e.name;
-            }
-
-            this.eventDispatcher = new EventSystem();
-
-        }
-        VideoInputSource.prototype = new Source();
-
-        var ReactionsSource = function (options) {
-            var instance = this;
-            this.sourceType = 'reactions';
-            this.reactionsImages = {};
-            this.particles = [];
-            this.queue = [];
-            this.animationIsActive = false;
-            this.imagesLoaded = false;
-            this.rect = {
-                _width: null,
-                _height: null,
-                _x: null,
-                _y: null,
-                set x(value) {
-                    this._x = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                set y(value) {
-                    this._y = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                set width(value) {
-                    this._width = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                set height(value) {
-                    this._height = value;
-                    if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-                },
-                get x() { return this._x; },
-                get y() { return this._y; }
-            };
-            this.addReaction = function (type) {
-                if(instance.particles.length < 10) {
-                    instance.particles.push(new Particle(instance.canvas.width / 2, instance.canvas.height, type));
-                } else {
-                    instance.queue.push(new Particle(instance.canvas.width / 2, instance.canvas.height, type));
-                }
-
-                if(!instance.animationIsActive) {
-                    if(instance.imagesLoaded) {
-                        instance.animationInterval = Q.Media.runWithSpecificFrameRate(animate, _fps);
-                    }
-
-                    function waitOnImagesLoad() {
-                        instance.animationInterval = Q.Media.runWithSpecificFrameRate(animate, _fps);
-                        instance.eventDispatcher.off('imagesLoaded', waitOnImagesLoad);
-                    }
-
-                    instance.eventDispatcher.on('imagesLoaded', waitOnImagesLoad);
-                }
-            };
-            this.eventDispatcher = new EventSystem();
-
-            createReactionsCanvas();
-
-            function createReactionsCanvas() {
-                instance.canvas = document.createElement("CANVAS");
-                instance.canvas.width = options.width;
-                instance.canvas.height = options.height;
-                instance.eventDispatcher.on('rectChanged', function () {
-                    instance.canvas.width = instance.rect._width;
-                    instance.canvas.height = instance.rect._height;
-                });
-
-                instance.ctx = instance.canvas.getContext('2d');
-
-                let emoji = Object.keys(tool.icons.reactions);
-
-                let imgsLoaded = 0;
-                for(let i in emoji) {
-                    let emojiIcon = emoji[i];
-                    // Step 4: Create a new image element
-                    let img = new Image();
-                    img.className = 'Q_no_lazyload';
-    
-                    // Step 5: Once the image is loaded, draw it on the canvas
-                    img.onload = function () {
-                        instance.reactionsImages[emojiIcon] = img;
-                        imgsLoaded++;
-                        if(imgsLoaded == emoji.length) {
-                            instance.imagesLoaded = true;
-                            instance.eventDispatcher.dispatch('imagesLoaded');
-                        }
-                    };
-    
-                    // Set the source of the image to the SVG data URL
-                    img.src = Q.url(tool.icons.reactions[emojiIcon]); 
-                }
-
-                
-                
-            }
-
-            function createParticles(num) {
-                for (var i = 0; i < num; i++) {
-                    instance.particles.push(new Particle(instance.canvas.width / 2, instance.canvas.height));
-                }
-            }
-
-            // Animation loop
-            function animate() {
-                instance.animationIsActive = true;
-                instance.ctx.clearRect(0, 0, instance.ctx.canvas.width, instance.ctx.canvas.height);
-
-                for(let i = instance.particles.length - 1; i >= 0; i--) {
-                    let particle = instance.particles[i];
-                    particle.update();
-                    particle.draw();
-
-                    // Remove particle if it's faded out
-                    if (particle.alpha <= 0) {
-                        instance.particles.splice(i, 1);
-                        if(instance.particles.length < 50 && instance.queue.length != 0) {
-                            let fromQueue = instance.queue.splice(0, 1)[0];
-                            instance.particles.push(fromQueue);
-                        }
-                    }
-                }
-
-                // Repeat the animation until all particles are gone
-                if (instance.particles.length <= 0) {
-                    instance.animationIsActive = false;
-                    Q.Media.stopRunWithSpecificFrameRate(instance.animationInterval);
-                }
-            }
-
-            // Particle constructor function
-            function Particle(x, y, type) {
-                this.type = type;
-                this.x = x;
-                this.y = y;
-                this.size = 70;  // Adjust as needed
-                this.speedY = 3.5;
-                this.startX = randomIntFromInterval(0, instance.canvas.width - this.size);  // Store the starting x position
-                this.startY = y;  // Store the starting y position
-                this.alpha = 1.0;  // Start fully opaque
-                this.amplitude = 20; // Amplitude of the zigzag
-                this.frequency = 0.05; // Frequency of the zigzag
         
-                this.img = instance.reactionsImages[this.type];  // emoji img
-                this.randomise(true);
-            }
-
-            Particle.prototype.update = function() {
-                this.x = this.x - this.movementX;
-                this.y = this.y - this.movementY;
-            
-                
-                //this.y -= this.speedY;  // Move up
-    
-                // Calculate the zigzag movement
-                //this.x = this.startX + Math.sin(this.y * this.frequency) * this.amplitude;
-    
-                // Update alpha based on the vertical position
-                var distanceTraveled = this.startY - this.y;
-                var totalDistance = instance.canvas.height;
-                this.alpha = 1 - (distanceTraveled / totalDistance);
-                if (this.alpha < 0) this.alpha = 0;
-    
-                // Ensure the particle stays within the canvas width
-                if (this.x < 0 && instance.rect.x != 0) {
-                    this.x = 0;
-                } else if (this.x > instance.canvas.width - this.size && instance.rect.x + instance.rect._width < _size.width) {
-                    this.x = instance.canvas.width - this.size;
-                }
-            };
-            Particle.prototype.randomise = function(init) {
-                this.movementX = this.generateDecimalBetween(-0.4, 0.4);
-                this.movementY = this.generateDecimalBetween(2, 3.5);
-                this.x = this.generateDecimalBetween(0, instance.canvas.width);
-                this.y = init ? instance.canvas.height : this.generateDecimalBetween(0, instance.canvas.height);
-            };
-            Particle.prototype.generateDecimalBetween = function(min, max) {
-                return (Math.random() * (min - max) + max).toFixed(2);
-            };
-
-            Particle.prototype.draw = function () {
-                instance.ctx.globalAlpha = this.alpha;
-                instance.ctx.drawImage(this.img, this.x, this.y, this.size, this.size);
-            };
-            
-        }
-        ReactionsSource.prototype = new Source();
-
-        var RectObjectSource = function (rect) {
-            this.sourceType = 'webrtcrect';
-            this.widthFrom = rect.widthFrom;
-            this.widthTo = rect.widthTo;
-            this.heightFrom = rect.heightFrom;
-            this.heightTo = rect.heightTo;
-            this.frame = rect.frame;
-            this.frames= rect.frames;
-            this.xFrom = rect.xFrom;
-            this.xTo = rect.xTo;
-            this.yFrom = rect.yFrom;
-            this.yTo = rect.yTo;
-            this.fill = rect.fill;
-            this.baseSource = rect.baseSource;
-            this.eventDispatcher = new EventSystem();
-
-        }
-        RectObjectSource.prototype = new Source();
-
-        var StrokeRectObjectSource = function (rect) {
-            this.sourceType = 'strokerect';
-            this.widthFrom = rect.widthFrom;
-            this.widthTo = rect.widthTo;
-            this.heightFrom = rect.heightFrom;
-            this.heightTo = rect.heightTo;
-            this.frame = rect.frame;
-            this.frames= rect.frames;
-            this.xFrom = rect.xFrom;
-            this.xTo = rect.xTo;
-            this.yFrom = rect.yFrom;
-            this.yTo = rect.yTo;
-            this.strokeStyle = rect.strokeStyle;
-            this.lineWidth = rect.lineWidth;
-            this.baseSource = rect.baseSource;
-            this.eventDispatcher = new EventSystem();
-
-        }
-        StrokeRectObjectSource.prototype = new Source();
-
-        var TextObjectSource = function (text) {
-            this.sourceType = 'webrtctext';
-            this.text = text.text;
-            this.font = text.font;
-            this.fillStyle = text.fillStyle;
-            this.textHeight = text.textHeight;
-            this.latestSize = text.latestSize;
-            this.frame = text.frame;
-            this.frames= text.frames;
-            this.xFrom = text.xFrom;
-            this.xTo = text.xTo;
-            this.yFrom = text.yFrom;
-            this.yTo = text.yTo;
-            this.fill = text.fill;
-            this.baseSource = text.baseSource;
-            this.eventDispatcher = new EventSystem();
-
-        }
-        TextObjectSource.prototype = new Source();
-
-        var GroupSource = function () {
-            let groupInstance = this;
-            this.groupType = null;
-            this.sourceType = 'group';
-            this.layoutName = null;
-            this.scene = null;
-            this.layoutManager = null; 
-            this._currentLayout = null; 
-            this.prevLayout = null; 
-            this.pendingLayoutUpdate = null; 
-            this.sources = []; 
-            this.removedWebrtcSources = []; 
-            this.layoutUpdateQueue = []; 
-            this.activePresenterSources = []; 
-            this.size = {width:_size.width, height:_size.height};
-            this.rect = {
-                _width:1920, 
-                _height: 1080, 
-                _x: 0, 
-                _y: 0, 
-                updateTimeout: null,
-                updateGroupLayout: function () {
-                    if(this.updateTimeout != null) {
-                        clearTimeout(this.updateTimeout);
-                        this.updateTimeout = null;
-                    }
-                    this.updateTimeout = setTimeout(function () {
-                        updateWebRTCLayout(groupInstance);
-                    }, 100)
-                },
-                set x(value) {
-                    this._x = value;
-                    if(groupInstance.eventDispatcher != null) groupInstance.eventDispatcher.dispatch('rectChanged');
-                    this.updateGroupLayout();
-                },
-                set y(value) {
-                    this._y = value;
-                    if(groupInstance.eventDispatcher != null) groupInstance.eventDispatcher.dispatch('rectChanged');
-                    this.updateGroupLayout();
-                },
-                set width(value) {
-                    this._width = value;
-                    if(groupInstance.eventDispatcher != null) groupInstance.eventDispatcher.dispatch('rectChanged');
-                    this.updateGroupLayout();
-                },
-                set height(value) {
-                    this._height = value;
-                    if(groupInstance.eventDispatcher != null) groupInstance.eventDispatcher.dispatch('rectChanged');
-                    this.updateGroupLayout();
-                },
-                get x() {return this._x;},
-                get y() {return this._y;},
-                get width() {return this._width;},
-                get height() {return this._height;}
-            };
-            this.params = {
-                tiledLayoutMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutMargins ? getOptions().liveStreaming.tiledLayoutMargins : 0,
-                tiledLayoutInnerMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutInnerMargins ? getOptions().liveStreaming.tiledLayoutInnerMargins : 0,
-                tiledLayoutOuterHorizontalMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutOuterHorizontalMargins ? getOptions().liveStreaming.tiledLayoutOuterHorizontalMargins : 0,
-                tiledLayoutOuterVerticalMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutOuterVerticalMargins ? getOptions().liveStreaming.tiledLayoutOuterVerticalMargins : 0,
-                audioLayoutBgColor: getOptions().liveStreaming && getOptions().liveStreaming.audioLayoutBgColor ? getOptions().liveStreaming.audioLayoutBgColor : "rgba(255, 255, 255, 0)",
-                defaultLayout: getOptions().liveStreaming && getOptions().liveStreaming.defaultLayout ? getOptions().liveStreaming.defaultLayout : 'tiledStreamingLayout',
-            };
-            this.addChildSource = function(sourceInstance) {
-
-                for (let i = groupInstance.removedWebrtcSources.length - 1; i >= 0; i--) {
-                    let source = groupInstance.removedWebrtcSources[i];
-                    if (source.track == sourceInstance.track) {
-                        sourceInstance.isNewSourceOnCanvas = false;
-                    }
-                }
-                if(groupInstance.groupType == 'webrtc') {
-                    groupInstance.sources.push(sourceInstance);
-                } else {
-                    groupInstance.sources.splice(0, 0, sourceInstance)
-                }
-                _activeScene.eventDispatcher.dispatch('sourceAdded', sourceInstance);                                
-            };
-            this.getChildSources = function(type, active) {
-                if(groupInstance.groupType == 'webrtc') {
-                    if(active == null) {
-                        return [...groupInstance.sources];
-
-                    }
-                    return groupInstance.sources.filter(function (source) {
-                        return source.sourceType == type && source.active === true;
-                    });
-                }
-            }
-                
-            this.eventDispatcher = new EventSystem();
-        }
-        GroupSource.prototype = new Source();
-
-        Object.defineProperties(GroupSource.prototype, {
-            'currentLayout': {
-                'set': function(val) {
-                    if(this.prevLayout != this._currentLayout) {
-                        this.prevLayout = this._currentLayout;
-                    }
-                    this._currentLayout = val;
-                },
-                'get': function() {
-                    return this._currentLayout;
-                }
-            }
-        });
-
-        /*var webrtcGroup = new GroupSource()
-        webrtcGroup.name = 'Participants';
-        webrtcGroup.groupType = 'webrtc';
-        webrtcGroup.layoutManager = new LayoutManager(webrtcGroup);
-        _defaultScene.sources.push(webrtcGroup);*/
-       
-        var WebRTCStreamSource = function (participant, parentGroup) {
-            let thisInstance = this;
-            this.kind = null;
-            this.participant = participant;
-            this.parentGroup = parentGroup;
-            this.name = participant.username ? participant.username.toLowerCase() : '';
-            this.avatar = participant.avatar ? participant.avatar.image : null;
-            this.track = null;
-            this.mediaStream = null;
-            this.audioSourceNode = null;
-            this.htmlVideoEl = null;
-            this.screenSharing = false;
-            this.sourceType = 'webrtc';
-            this.caption = participant.greeting ? participant.greeting : '';
-            this.isNewSourceOnCanvas = true;
-            this.eventDispatcher = new EventSystem();
-            this.params = {
-                captionBgColor: '#26A553',
-                captionFontColor: '#FFFFFF',
-                displayVideo: 'cover',
-                flip: participant.isLocal ? true : false
-            };
-
-            //sources are dropped from the layout in many places, so the listener removes itself
-            //when it fires for a source that is no longer in its group
-            let onParticipantInfoUpdated = function () {
-                if(thisInstance.parentGroup && thisInstance.parentGroup.sources.indexOf(thisInstance) == -1) {
-                    participant.eventDispatcher.off('participantInfoUpdated', onParticipantInfoUpdated);
-                    return;
-                }
-                thisInstance.avatar = participant.avatar.image;
-                if(!thisInstance.nameEditedByUser) thisInstance.name = participant.username ? participant.username.toLowerCase() : '';
-                if(!thisInstance.captionEditedByUser) thisInstance.caption = participant.greeting ? participant.greeting : '';
-            };
-            participant.eventDispatcher.on('participantInfoUpdated', onParticipantInfoUpdated);
-        }
-        WebRTCStreamSource.prototype = new Source();
 
         _eventDispatcher.on('sourceRemoved', function (removedSource) {
             log('sourceRemoved', removedSource)
@@ -1087,7 +504,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             });
         }
 
-        function addSource(newSource, scene, successCallback, failureCallback) {
+        function addSource(newSource, successCallback, failureCallback) {
             var scene = scene || _activeScene;
 
             if( newSource instanceof RectObjectSource || newSource instanceof StrokeRectObjectSource || newSource instanceof TextObjectSource) {
@@ -1102,19 +519,16 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
             if(newSource.sourceType == 'webrtcGroup') {
                 log('addSource: add webrtcGroup')
-                var webrtcGroup = new GroupSource()
-                webrtcGroup.scene = scene;
+                var webrtcGroup = new GroupSource(tool)
                 webrtcGroup.name = newSource.title || 'Participants';
                 webrtcGroup.groupType = 'webrtc';
-                webrtcGroup.layoutManager = new LayoutManager(webrtcGroup);
-                webrtcGroup.checkLoudestInterval = addMonitoringVolume(webrtcGroup);
+                updateWebRTCSourcesList(webrtcGroup);
+                /* webrtcGroup.checkLoudestInterval = addMonitoringVolume(webrtcGroup);
                 if(_activeScene == scene) {
                     webrtcGroup.checkLoudestInterval.start();
-                }
-
-                scene.sources.splice(0, 0, webrtcGroup)
-                scene.eventDispatcher.dispatch('sourceAdded', webrtcGroup);
-                
+                } */
+               
+                _sources.set(webrtcGroup.id, webrtcGroup);
                 return webrtcGroup;
             } else if(newSource.sourceType == 'webrtc') {
                 //seems this code is redundant now as visual webrtc sources are added in updateWebRTCLayout
@@ -1135,7 +549,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                         newSource.isNewSourceOnCanvas = false;
                     }
                 }
-                scene.sources.splice(insertAfterIndex, 0, newSource)
+                _sources.set(webrtcGroup.id, webrtcGroup);
                 scene.eventDispatcher.dispatch('sourceAdded', newSource);
                 return;
 
@@ -1301,7 +715,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 let source = new ReactionsSource({
                     width: _size.width / 2,
                     height: (_size.height / 2)
-                });
+                }, tool);
                 source.rect._x = (_size.width / 100 * 25);
                 source.rect._y = _size.height - (_size.height / 2);
                 source.rect._width = _size.width / 2;
@@ -1608,179 +1022,155 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         function updateActiveWebRTCLayouts(layoutName) {
             log('updateActiveWebRTCLayouts start')
 
-            for(let i in _activeScene.sources) {
-                if(_activeScene.sources[i].sourceType == 'group' && _activeScene.sources[i].groupType == 'webrtc') {
-                    let layoutToRender = layoutName != 'previous' ? layoutName : _activeScene.sources[i].prevLayout;
-                    updateWebRTCLayout(_activeScene.sources[i], layoutToRender);
+            for(let i in _activeScene.sceneItems) {
+                if(_activeScene.sceneItems[i].source.sourceType == 'group' && _activeScene.sceneItems[i].source.groupType == 'webrtc') {
+                    let layoutToRender = layoutName != 'previous' ? layoutName : _activeScene.sceneItems[i].source.prevLayout;
+                    updateWebRTCLayout(_activeScene.sceneItems[i], layoutToRender);
                 }
             }
         }
 
-        function updateWebRTCLayout(webrtcGroupSource, layoutName, startAsEmpty) {
-            log('updateWebRTCCanvasLayout start', layoutName, webrtcGroupSource.currentLayout, startAsEmpty)
-            
-            function getTransitionTime() {
-                return webrtcGroupSource.currentLayout == 'loudestFullScreen' && webrtcGroupSource.loudestMode ? 0 : 300
-            }
-          
-            if(webrtcGroupSource.pendingLayoutUpdate) {
-                //log('updateWebRTCCanvasLayout: pendingLayoutUpdate: cancel')
-                webrtcGroupSource.layoutUpdateQueue.push({args: Array.prototype.slice.call(arguments)});
-                return;
-            }
-            
+        function updateWebRTCSourcesList(groupInstance) {
             var participants = tool.webrtcSignalingLib.roomParticipants(true);
 
-            webrtcGroupSource.pendingLayoutUpdate = true;
-
-            if(layoutName == 'loudestFullScreen' || (!layoutName && webrtcGroupSource.currentLayout == 'loudestFullScreen')) {
-                webrtcGroupSource.loudestMode = true;
-                layoutName = 'loudestFullScreen'
-            } else if(layoutName == 'floatingScreenSharing' || (!layoutName && webrtcGroupSource.currentLayout == 'floatingScreenSharing')) {
-                webrtcGroupSource.loudestMode = true;
-                layoutName = 'floatingScreenSharing'
-            } else {
-                webrtcGroupSource.loudestMode = false;
-            }
-
-            log('updateWebRTCCanvasLayout: layoutChanged = ', layoutName, webrtcGroupSource.currentLayout, !webrtcGroupSource.loudestMode, (layoutName != webrtcGroupSource.currentLayout && !webrtcGroupSource.loudestMode))
-
-            var layoutChanged = false;
-            if(layoutName && ((layoutName != webrtcGroupSource.currentLayout && !webrtcGroupSource.loudestMode) || (layoutName == 'tiledStreamingLayout' && webrtcGroupSource.currentLayout == 'tiledStreamingLayout' && webrtcGroupSource.currentLayoutMode == 'audioOnly'))) {
-                layoutChanged = true;
-                log('updateWebRTCCanvasLayout: layoutChanged true1');
-            }
-
-            if(layoutName == 'audioOnly') {
-                webrtcGroupSource.currentLayoutMode = 'audioOnly';
-            } else if(layoutName) {
-                webrtcGroupSource.currentLayoutMode = 'regular';
-            }
-
-            log('updateWebRTCCanvasLayout: layoutChanged true2', webrtcGroupSource.layoutManager.currentRects.length, participants.length);
-
-            if(webrtcGroupSource.layoutManager.currentRects.length != participants.length) {
-                layoutChanged = true;
-
-                log('updateWebRTCCanvasLayout: layoutChanged true2');
-            }
-            
-            var allWebRTCSources = [...webrtcGroupSource.sources];
-            allWebRTCSources = allWebRTCSources.reverse();
-            log('updateWebRTCCanvasLayout: order cur', JSON.stringify(allWebRTCSources.map(function (o) {
-                return {id: o.id, rect: o.rect}
-            })));
             //create canvas screens/streams for new participants
             for (let v in participants) {
-                //log('updateWebRTCCanvasLayout participant', participants[v].online, participants[v])
-
-                //get those tracks of participant that are rendered currently on canvas
-                let renderedTracks = [];
-                for (let j in allWebRTCSources) {
-                    if (allWebRTCSources[j].participant == participants[v]) {
-                        renderedTracks.push(allWebRTCSources[j])
-                    }
-                }
-
+                let participant = participants[v];
                 //log('updateWebRTCCanvasLayout renderedTracks', renderedTracks)
 
-                //if participant is offline, remove those track from canvas
-                if (participants[v].online == false) {
-                    for(let t = allWebRTCSources.length - 1; t >= 0; t--) {
-                        if(allWebRTCSources[t].participant == participants[v]) {
-                            allWebRTCSources.splice(t, 1);
-                        }
-                    }
-                    //log('updateWebRTCCanvasLayout participants[v].online == false: REMOVE ALL TRACKS')
+                let cameraTracks = participant.getTracksByPurpose('regularVideo');
+                let screenTracks = participant.getTracksByPurpose('screenVideo');
+
+                
+
+                if (_webrtcUsers.has(participant.sid)) {
+                    let webrtcUser = _webrtcUsers.get(participant.sid);
+                    if(cameraTracks[0]) webrtcUser.sources.camera.htmlVideoEl = cameraTracks[0] ? cameraTracks[0].trackEl : null;
+                    if(screenTracks[0]) webrtcUser.sources.screen.htmlVideoEl = screenTracks[0] && screenTracks[0].trackEl ? screenTracks[0].trackEl : participant.avatar.image;
                     continue;
                 }
+                let newUser = new WebRTCUser(participant);
+                _webrtcUsers.set(participant.sid, newUser);
 
-                //if participant has no any of his video/audio on canvas, 
-                //add him as avatar+audio visualization on canvas - this is default representation of user on the canvas
-                if(renderedTracks.length == 0) {
-                    let canvasStream = new WebRTCStreamSource(participants[v], webrtcGroupSource);
-                    canvasStream.kind = 'audio';
-                    canvasStream.mainStream = true;
-                    canvasStream.active = startAsEmpty ? false : true;
-                    allWebRTCSources.push(canvasStream);
-                }
+                let videoStreamSource = newUser.sources.camera = new WebRTCStreamSource(participant);
+                videoStreamSource.kind = 'video';
+                videoStreamSource.purpose = 'camera';
+                videoStreamSource.name = participant.username;
+                videoStreamSource.track = cameraTracks[0];
+                videoStreamSource.mediaStream = cameraTracks[0] ? cameraTracks[0].stream : null;
+                videoStreamSource.htmlVideoEl = cameraTracks[0] ? cameraTracks[0].trackEl : participant.avatar.image;
+                videoStreamSource.active = true;
+                videoStreamSource.screenSharing = false;
+                _sources.set(videoStreamSource.id, videoStreamSource)
+
+                let screenStreamSource = newUser.sources.screen = new WebRTCStreamSource(participant);
+                screenStreamSource.kind = 'video';
+                screenStreamSource.purpose = 'screen';
+                screenStreamSource.screenSharing = true;
+                screenStreamSource.name = participant.username + ' (screen)';
+                screenStreamSource.track = screenTracks[0];
+                screenStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
+                screenStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : participant.avatar.image;
+                screenStreamSource.active = true;
+                _sources.set(screenStreamSource.id, screenStreamSource)
+
+                let audioStreamSource = newUser.sources.audio = new WebRTCStreamSource(participant);
+                audioStreamSource.kind = 'audio';
+                audioStreamSource.purpose = 'audio';
+                audioStreamSource.screenSharing = true;
+                audioStreamSource.name = participant.username + ' (screen)';
+                audioStreamSource.track = screenTracks[0];
+                audioStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
+                audioStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : null;
+                audioStreamSource.active = true;
+                _sources.set(audioStreamSource.id, audioStreamSource)
 
                 //add audio of user if still not added
-                audioComposer.addSource({
+                /* audioComposer.addSource({
                     sourceType: 'webrtcaudio',
-                    participant: participants[v]
-                }, webrtcGroupSource.scene);
+                    participant: participant
+                }, webrtcGroupSource.scene); */
             }
 
-            for (let v in participants) {
+            for (let [key, source] of _sources) {
+                if(source.sourceType != 'webrtc') continue;
+                let participant = source.participant;
+                //if participant is offline, remove those track from canvas
+                if (participant.online == false) {
+                    _sources.delete(key);
+                    _webrtcUsers.delete(participant.sid);
+                    //log('updateWebRTCCanvasLayout participant.online == false: REMOVE ALL TRACKS')
+                    continue;
+                }
+            }
+
+
+            updateParticipantOrder();
+
+            /* for (let v in participants) {
                 //get those tracks of participant that are rendered currently on canvas
                 let renderedTracks = [];
                 for (let j in allWebRTCSources) {
-                    if (allWebRTCSources[j].participant == participants[v]) {
+                    if (allWebRTCSources[j].participant == participant) {
                         renderedTracks.push(allWebRTCSources[j])
                     }
                 }
-
-                let inactiveSourcesOfUser = webrtcGroupSource.removedWebrtcSources.filter(function (o) {
-                    return o.participant == participants[v];
+    
+                let videoTracks = participant.tracks.filter(function (trackObj) {
+                    return trackObj.kind == 'video' && !(trackObj.mediaStreamTrack.enabled == false || trackObj.mediaStreamTrack.readyState == 'ended' || trackObj.stream.active == false);
                 });
-
-                let videoTracks = participants[v].tracks.filter(function (trackObj) {
-                    return trackObj.kind == 'video' && !(/*trackObj.mediaStreamTrack.muted == true ||*/ trackObj.mediaStreamTrack.enabled == false || trackObj.mediaStreamTrack.readyState == 'ended' || trackObj.stream.active == false);
-                });
-
+    
                 //check if all currently rendered video tracks of the user are still active (readyState is not "ended" etc.)
                 //and if not - remove this track from canvas or replace it with audio+avatar
-                for(let t = allWebRTCSources.length - 1; t >= 0; t--) {
-                    if(allWebRTCSources[t].participant == participants[v] && allWebRTCSources[t].kind == 'video') {
+                for (let t = allWebRTCSources.length - 1; t >= 0; t--) {
+                    if (allWebRTCSources[t].participant == participant && allWebRTCSources[t].kind == 'video') {
                         let trackIsAcite = videoTracks.indexOf(allWebRTCSources[t].track) != -1;
-                        if(!trackIsAcite) {
-                            if(!allWebRTCSources[t].mainStream) {
+                        if (!trackIsAcite) {
+                            if (!allWebRTCSources[t].mainStream) {
                                 allWebRTCSources.splice(t, 1);
                             } else {
                                 allWebRTCSources[t].kind = 'audio';
-                                allWebRTCSources[t].track = null;
-                                allWebRTCSources[t].mediaStream = null;
-                                allWebRTCSources[t].htmlVideoEl = null;
                             }
                         }
                     }
                 }
-
+    
                 //if user doesn't have any video tracks, skip him (he will still have video+audio visualization on the canvas)
-                if(videoTracks.length == 0) {
+                if (videoTracks.length == 0) {
                     continue;
                 }
-
+    
                 //check if all users's active video tracks are rendered on canvas; if not - add this track on canvas by 
                 //replacing current avatar+audio visualization with video track, or, if it's screensharing - by adding additional video 
                 //on canvas because there should be scrensharing video and the avatar/camera video of the user who's this screensharing is
-                for(let t in videoTracks) {
+                for (let t in videoTracks) {
                     let videoIsRendered = false;
-                    for(let r in renderedTracks) {
-                        if(renderedTracks[r].track && renderedTracks[r].track == videoTracks[t]) {
+                    for (let r in renderedTracks) {
+                        if (renderedTracks[r].track && renderedTracks[r].track == videoTracks[t]) {
                             videoIsRendered = true;
                         }
                     }
-
-                    if(videoIsRendered) {
+    
+                    if (videoIsRendered) {
                         continue;
                     }
-
+    
                     //add additional video if this track is screensharing
                     if (videoTracks[t].screensharing) {
-                        let canvasStream = new WebRTCStreamSource(participants[v], webrtcGroupSource);
+                        let canvasStream = new WebRTCStreamSource(participant, webrtcGroupSource);
                         canvasStream.kind = 'video';
                         canvasStream.name = canvasStream.name + '(screen)';
                         canvasStream.track = videoTracks[t];
                         canvasStream.mediaStream = videoTracks[t].stream;
                         canvasStream.htmlVideoEl = videoTracks[t].trackEl;
-                        canvasStream.active = startAsEmpty ? false : true;
+                        canvasStream.active = true;
                         canvasStream.screenSharing = true;
                         canvasStream.params.flip = false;
-
+    
                         allWebRTCSources.push(canvasStream)
                     } else {
+    
+                        //switch default source from audio to video type
                         for (let r in renderedTracks) {
                             if (renderedTracks[r].mainStream) {
                                 renderedTracks[r].kind = 'video';
@@ -1788,266 +1178,647 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                                 renderedTracks[r].mediaStream = videoTracks[t].stream;
                                 renderedTracks[r].htmlVideoEl = videoTracks[t].livestreamVideoProcessor && videoTracks[t].livestreamVideoProcessor.processedTrack ? videoTracks[t].livestreamVideoProcessor.processedTrack.trackEl : videoTracks[t].trackEl;
                                 renderedTracks[r].parentGroup = webrtcGroupSource;
-                                renderedTracks[r].active = startAsEmpty ? false : true;
+                                renderedTracks[r].active = true;
                                 break;
                             }
                         }
                     }
-                }                                
-            }
-
-            var videoTracksOfUserWhoShares = [];
-            //if user has screensharing tracks and current layout is any of *screensharing, we should take ALL videos of this user 
-            //and put it at the beginning of webrtc group as layout rectangles are generated in corresponding order - (first rects - for screensharing and for the videos
-            //of the user who shares screen, next - all the rest rectangles)
-            let screensharingLayout = layoutName == 'screenSharing' || layoutName == 'audioScreenSharing' || layoutName == 'sideScreenSharing' || layoutName == 'floatingScreenSharing' 
-            || ((webrtcGroupSource.currentLayout == 'screenSharing' || webrtcGroupSource.currentLayout == 'audioScreenSharing' || webrtcGroupSource.currentLayout == 'sideScreenSharing' || webrtcGroupSource.currentLayout == 'floatingScreenSharing') && !layoutName)
-            if(screensharingLayout) {
-                log('updateWebRTCCanvasLayout: sdaraort streams')
-
-                var getOtherUsersTracks = function(participant, screenSharingStream) {
-
-                    //add another screensharing of this participant to the beginning of group
-                    for(let k = allWebRTCSources.length - 1; k >= 0; k--){
-
-                        if(allWebRTCSources[k].participant != participant) continue;
-                        if(allWebRTCSources[k].screenSharing && allWebRTCSources[k] != screenSharingStream) {
-                            videoTracksOfUserWhoShares.unshift(allWebRTCSources[k]);
-                            allWebRTCSources.splice(k, 1);
-                        }
-                    }
-
-                    //add video from cameras after screensharings videos (so screensharing is on background of other videos)
-                    for(let k = allWebRTCSources.length - 1; k >= 0; k--){
-                        if(allWebRTCSources[k].participant != participant) continue;
-
-                        if(!allWebRTCSources[k].screenSharing) {
-                            videoTracksOfUserWhoShares.push(allWebRTCSources[k])
-                            allWebRTCSources.splice(k, 1);
-                        }
-                    }
                 }
+            } */
 
-                // check if there are new screensharing streams added
-                for(let r = 0; r < allWebRTCSources.length; r++){
-                    if(!allWebRTCSources[r].screenSharing) continue;
-
-                    let screenSharingStream = allWebRTCSources[r];
-                    allWebRTCSources.splice(r, 1);
-                    videoTracksOfUserWhoShares.unshift(screenSharingStream)
-
-                    getOtherUsersTracks(screenSharingStream.participant, screenSharingStream)
-
-                    break;
-                }
-                
-                allWebRTCSources = videoTracksOfUserWhoShares.concat(allWebRTCSources);   
-                webrtcGroupSource.activePresenterSources = videoTracksOfUserWhoShares;
-            } else {
-                webrtcGroupSource.activePresenterSources = [];
-                //if it's not any of screensharing layouts, remove screensharing videos from layout
-                for(let k = allWebRTCSources.length - 1; k >= 0; k--){    
-                    if(allWebRTCSources[k].screenSharing) {
-                        allWebRTCSources.splice(k, 1);
-                    }
-                }
-            }
-          
-            let loudestSource;
-            if(webrtcGroupSource.loudestMode) {
-                //we have specific scenario for floatingScreenSharing layout. This layout shows 1) presenter 2) his screensharing
-                //3) the loudest person (except presenter) in the room. So we need to find the loudest person except presenter
-                //and move him to the index 3 
-                if(layoutName == 'floatingScreenSharing' || (!layoutName && webrtcGroupSource.currentLayout == 'floatingScreenSharing')) {
-                    let allExceptPresenter = allWebRTCSources.filter(function (o) {
-                        if(videoTracksOfUserWhoShares.indexOf(o) != -1) {
-                            return false;
-                        } else {
-                            return true;
-                        }
-                    });
-
-                    if(allExceptPresenter.length != 0) {
-                        let loudest = allExceptPresenter.reduce(function (current, previous) {
-                            return current.audioLevel >= previous.audioLevel ? current : previous;
-                        }, allExceptPresenter[0])
-                        for(let k in allWebRTCSources){
-                            if(allWebRTCSources[k] == loudest)  {
-                                loudestSource = allWebRTCSources.splice(k, 1)[0];
-                                allWebRTCSources.splice(0, 0, loudestSource);
-                                break;
-                            } 
-                        } 
-                    }
-                } else {
-                    for(let k in allWebRTCSources){
-                        if(allWebRTCSources[k].screenSharing || !allWebRTCSources[k].loudest) continue;
-                        loudestSource = allWebRTCSources.splice(k, 1)[0];              
-                        allWebRTCSources.unshift(loudestSource);    
-                        break;
-                    } 
-                }
-            }
-
-            //log('updateWebRTCCanvasLayout: webrtcGroupSource.currentLayoutMode', webrtcGroupSource.currentLayoutMode)
-            //log('updateWebRTCCanvasLayout: screensharing added', allWebRTCSources.map(o=>o.name), allWebRTCSources)
-
-            //if current layout mode is "audioOnly", remove all video tracks except .mainStream = true, and change kind of rest video tracks to "audio"
-            if(webrtcGroupSource.currentLayoutMode == 'audioOnly') {
-                let onlyAudioStreams = [];
-                for(let s in allWebRTCSources) {
-                    if(allWebRTCSources[s].mainStream) {
-                        allWebRTCSources[s].kind = 'audio';
-                        allWebRTCSources[s].track = null;
-                        allWebRTCSources[s].mediaStream = null;
-                        allWebRTCSources[s].htmlVideoEl = null;
-                        onlyAudioStreams.push(allWebRTCSources[s]);
-                    }
-                }
-                allWebRTCSources = onlyAudioStreams;
-            } else if (layoutName == 'audioScreenSharing' || (!layoutName && webrtcGroupSource.currentLayout == 'audioScreenSharing')) {
-                //if current layout is "audioScreenSharing", leave only one video track on canvas (track who's .screenSharing prop is true)
-                //and change the king of rest video tracks (.mainStream == true) to 'audio'
-                //log('updateWebRTCCanvasLayout: audioScreenSharing')
-
-                let screensharingPlusAudio = [];
-                for(let s in allWebRTCSources) {
-                    if(parseInt(s) == 0) {
-                        screensharingPlusAudio.push(allWebRTCSources[s]);
-                    } else if(allWebRTCSources[s].mainStream) {
-                        allWebRTCSources[s].kind = 'audio';
-                        allWebRTCSources[s].track = null;
-                        allWebRTCSources[s].mediaStream = null;
-                        allWebRTCSources[s].htmlVideoEl = null;
-                        screensharingPlusAudio.push(allWebRTCSources[s]);
-                    }
-                }
-                allWebRTCSources = screensharingPlusAudio;
-            } else if(layoutName == 'floatingScreenSharing' || (!layoutName && webrtcGroupSource.currentLayout == 'floatingScreenSharing')) {
-                allWebRTCSources = allWebRTCSources.splice(0, 3);
-            }
-
-            //if filtered video should be rendered on canvas, then replace current (not filtered) with filtered videos
+            /* //if filtered video should be rendered on canvas, then replace current (not filtered) with filtered videos
             for(let y in allWebRTCSources) {
                 if(!allWebRTCSources[y].track || allWebRTCSources[y].track.kind != 'video') continue;
                 if(!allWebRTCSources[y].track.livestreamVideoProcessor || Object.keys(allWebRTCSources[y].track.livestreamVideoProcessor.appliedFilters).length == 0) continue;
-
+    
                 let participant = allWebRTCSources[y].participant;
                 let mediaProcessorInfo = allWebRTCSources[y].track.livestreamVideoProcessor;
                 if(allWebRTCSources[y].htmlVideoEl == mediaProcessorInfo.processedTrack.trackEl) continue;
                 allWebRTCSources[y].htmlVideoEl = mediaProcessorInfo.processedTrack.trackEl;
                 allWebRTCSources[y].htmlVideoEl.play();
-
+    
                 let trackInstance = allWebRTCSources[y].track;
                 let source = allWebRTCSources[y];
                 mediaProcessorInfo.videoProcessorTrack.eventDispatcher.on('stop', function () {
                     source.htmlVideoEl = trackInstance.trackEl;
                     source.htmlVideoEl.play();
                 })
+            } 
+    
+            webrtcGroupSource.sources = allWebRTCSources;*/
+        }
 
+        function updateParticipantOrder() {
+            for(let [participantId, webrtcUser] of _webrtcUsers) {
+                if(_participantOrder.indexOf(webrtcUser.participant.sid) !== -1) continue;
+                _participantOrder.push(webrtcUser.participant.sid);
+            } 
+        }
 
+        function isScreenLayout(groupSceneItem, layoutName) {
+            let screensharingLayout = layoutName == 'screenSharing' || layoutName == 'audioScreenSharing' || layoutName == 'sideScreenSharing' || layoutName == 'floatingScreenSharing'
+                || ((groupSceneItem.currentLayout == 'screenSharing' || groupSceneItem.currentLayout == 'audioScreenSharing' || groupSceneItem.currentLayout == 'sideScreenSharing' || groupSceneItem.currentLayout == 'floatingScreenSharing') && !layoutName)
 
+            return screensharingLayout;
+        }
+
+        function buildLayout(group, layoutName) {
+            const order = _participantOrder;
+            const presenter = isScreenLayout(group, layoutName) ? findPresenter() : null;
+            const entries = [];
+
+            // roles first: the generator's first rects are the reserved slots
+            if (presenter) {
+                entries.push({ key: `${presenter.id}:screen`, role: 'screen' });
+                if (presenter.participant.localMediaControlsState.camera) {
+                    entries.push({ key: `${presenter.id}:camera`, role: 'presenterCamera' });
+                }
+            }
+            
+            // then everyone else, always in the canonical order
+            for (const pid of order) {
+                if (presenter && pid === presenter.id) continue;
+                let webrtcUser = _webrtcUsers.get(pid);
+                if (!webrtcUser) continue;   // left the room (_participantOrder is never pruned)
+                // audioOnly: everyone is shown as avatar, whatever they have enabled
+                let purposes = layoutName === 'audioOnly' ? ['audio'] : participantSources(webrtcUser.participant);
+                for (const purpose of purposes) {
+                    entries.push({ key: `${pid}:${purpose}`, role: 'audio' });
+                }
             }
 
-            //log('updateWebRTCCanvasLayout: audio layout applied', allWebRTCSources.map(o=>o.name), allWebRTCSources)
-            //log('updateWebRTCCanvasLayout: layoutName', webrtcGroupSource.currentLayout, layoutName)
+            // audioOnly has no generator of its own: it is the tiled layout with avatars only
+            const generatorLayout = layoutName === 'audioOnly' ? 'tiledStreamingLayout' : layoutName;
+            const rects = group.layoutManager.layoutGenerator(generatorLayout, entries.length);
+            const targets = new Map();
+            entries.forEach((e, i) => targets.set(e.key, { rect: rects[i], role: e.role, z: zFor(layoutName, e.role, i) }));
+            return targets;   // Map key → { rect, z }
+        }
 
-            //generate layout rectangles depending on layout name (if it is passed to this func, or webrtcGroupSource.currentLayout otherwise)
-            let streamsNum = allWebRTCSources.filter(function (o) {
-                return o.active == true;
-            }).length;
-            
-            let prevLayoutName = webrtcGroupSource.currentLayout;
-            if(layoutName != null && layoutName != 'audioOnly') {
-                //log('updateWebRTCCanvasLayout layout', layoutName, streamsNum);
+        // Which of this participant's sources are visible, in display order
+        function participantSources(p) {
+            const { camera, screen } = p.localMediaControlsState;
+            if (camera && screen) return ['camera', 'screen'];
+            if (camera) return ['camera'];
+            if (screen) return ['screen'];
+            return ['audio'];                                   // avatar
+        }
 
-                layoutRects = webrtcGroupSource.layoutManager.layoutGenerator(layoutName, streamsNum);
-                webrtcGroupSource.currentLayout = layoutName;
-                webrtcGroupSource.currentLayoutMode = 'regular';
-            } else {
-                if(layoutName == 'audioOnly' || (!layoutName && webrtcGroupSource.currentLayoutMode == 'audioOnly')) {
-                    //log('updateWebRTCCanvasLayout layout 2', layoutName, streamsNum);
+        function findPresenter() {
+            for (let [participantId, webrtcUser] of _webrtcUsers) {
+                let participant = webrtcUser.participant;
+                if (participant.localMediaControlsState.screen) {
+                    return webrtcUser;
+                }
+            }
 
-                    layoutRects = webrtcGroupSource.layoutManager.layoutGenerator('tiledStreamingLayout', streamsNum);
-                    webrtcGroupSource.currentLayout = 'tiledStreamingLayout';
-                    webrtcGroupSource.currentLayoutMode = 'audioOnly';
-                } else if(webrtcGroupSource.currentLayout != null) {
-                    //log('updateWebRTCCanvasLayout layout currentLayout', webrtcGroupSource.currentLayout);
+            return null;
+        }
+        
+        function updateWebRTCLayout(group, layoutName, duration = 300) {
+            console.log('updateWebRTCLayout START', group, layoutName, duration)
+            console.trace()
+            // no layout given (participant joined, camera toggled, group resized...) → keep the group's current layout
+            if(!layoutName) layoutName = group.currentLayout || 'tiledStreamingLayout';
+            const targets = buildLayout(group, layoutName);
 
-                    layoutRects = webrtcGroupSource.layoutManager.layoutGenerator(webrtcGroupSource.currentLayout, streamsNum);
-                    webrtcGroupSource.currentLayoutMode = 'regular';
+            const created = [];   // items that appear in this update: { key, item, t }
+            for (const [key, t] of targets) {
+                let item = group.items.get(key);
+                if (!item) {
+                    item = createItem(group, key);          // new SceneItem(sourceFor(key)), parentGroup = group
+                    group.items.set(key, item);
+                    created.push({ key, item, t });         // entered below, after pairing with what disappears
                 } else {
-                    //log('updateWebRTCCanvasLayout layout tiledStreamingLayout');
-
-                    layoutRects = webrtcGroupSource.layoutManager.layoutGenerator(webrtcGroupSource.params.defaultLayout, streamsNum);
-                    //log('updateWebRTCCanvasLayout layout tiledStreamingLayout after', layoutRects);
-
-                    webrtcGroupSource.currentLayout = webrtcGroupSource.params.defaultLayout;
-                    webrtcGroupSource.currentLayoutMode = 'regular';
+                    item.animateTo(t.rect, duration, { z: t.z });   // also cancels an exit if it was fading out
                 }
             }
-            //log('updateWebRTCCanvasLayout: rects new', JSON.stringify(layoutRects));
 
-            layoutRects = [...layoutRects];
-
-            let reservedForPresenter = [];
-            let activeVideosOfUserWhoShares = videoTracksOfUserWhoShares.filter(function (o) {
-                return o.active ? true : false;
-            });
-            if(screensharingLayout && activeVideosOfUserWhoShares.length != 0) {
-                reservedForPresenter = layoutRects.splice(0, activeVideosOfUserWhoShares.length);
+            const disappearing = [];
+            for (const [key, item] of group.items) {
+                if (targets.has(key)) continue;
+                if (item.state !== 'exiting') {
+                    disappearing.push(item);
+                } else if (item.replacedBy && item.replacedBy.state !== 'active') {
+                    item.exit(duration);                    // its replacement is gone too: fade out normally
+                }
             }
+
+            // Source swap of one participant (camera -> avatar, camera -> screen, ...): the new item fades in
+            // on top while the old one stays opaque underneath, instead of both being half-transparent mid-way.
+            // If one participant swaps several items, pair the new item with the closest disappearing one.
+            for (const c of created) {
+                const pid = participantIdFromKey(c.key);
+                let best = null, bestD = Infinity;
+                for (const old of disappearing) {
+                    if (participantIdFromKey(old.key) !== pid || !old.visual.rect || old.visual.opacity <= 0) continue;
+                    const d = rectCenterDist2(old.visual.rect, c.t.rect);
+                    if (d < bestD) { best = old; bestD = d; }
+                }
+                if (best) {
+                    disappearing.splice(disappearing.indexOf(best), 1);
+                    c.item.enter(c.t.rect, duration, { z: c.t.z, fromRect: best.visual.rect });
+                    best.replaceWith(c.item, c.t.rect, duration);
+                } else {
+                    c.item.enter(c.t.rect, duration, { z: c.t.z });
+                }
+            }
+            for (const item of disappearing) item.exit(duration);
+
+            // assign only on change: the setter moves the old value to prevLayout ('previous' layout)
+            if (group.currentLayout !== layoutName) group.currentLayout = layoutName;
+            group.renderList = [...group.items.keys()]
+                .sort((a, b) => group.items.get(a).z - group.items.get(b).z);
+
+                group.scene.updateVisualSourcesOrdering();
+        }
+
+        // item keys are `${participantId}:${purpose}`
+        function participantIdFromKey(key) {
+            return key.slice(0, key.lastIndexOf(':'));
+        }
+
+        function createItem(groupSceneItem, key){
+            let parts = key.split(':');
+            let webrtcUser = _webrtcUsers.get(parts[0])
+            let sceneItem = new SceneItem(webrtcUser.sources[parts[1]]);
+            sceneItem.key = key;
+            sceneItem.parentGroup = groupSceneItem;
+            sceneItem.params.flip = parts[1] == 'screen' || webrtcUser.participant.isLocal ? false : true;
+            return sceneItem;
+        }
+
+        // Layer bands. Each band leaves room for up to 999 items,
+        // and `index` keeps the order inside a band stable.
+        const Z = {
+            BACKGROUND: 0,     // full-size screen share or full-screen speaker, behind everything
+            TILES: 1000,  // regular participant tiles
+            PRESENTER: 2000,  // presenter's camera placed over the screen share
+            OVERLAY: 3000,  // floating screen share, above the cameras
+        };
+
+        /**
+         * @param {string} layoutName  e.g. 'tiledStreamingLayout', 'screenSharing', 'floatingScreenSharing'
+         * @param {'screen'|'presenterCamera'|'loudest'|'tile'} role  role assigned in buildLayout
+         * @param {number} index  position in buildLayout's entries (used as a tie-breaker)
+         * @returns {number}
+         */
+        function zFor(layoutName, role, index) {
+            switch (role) {
+                case 'screen':
+                    // Usually the screen is the large background and cameras sit on top of it
+                    // (screenSharing, sideScreenSharing, audioScreenSharing).
+                    // The exception is floatingScreenSharing, where the screen floats above the cameras.
+                    return (layoutName === 'floatingScreenSharing' ? Z.OVERLAY : Z.BACKGROUND) + index;
+
+                case 'presenterCamera':
+                    // Must be above a background screen (bottom-right corner over the screen video),
+                    // but stays below a floating screen because OVERLAY > PRESENTER.
+                    return Z.PRESENTER + index;
+
+                case 'loudest':
+                    // Full-screen speaker goes to the back so any thumbnails stay visible.
+                    // In other layouts the loudest person is just a tile.
+                    return (layoutName === 'loudestFullScreen' ? Z.BACKGROUND : Z.TILES) + index;
+
+                case 'tile':
+                default:
+                    return Z.TILES + index;
+            }
+        }
+
+
+        function updateWebRTCLayout2(groupSceneItem, layoutName, animationLength) {
             
-            let reservedForLoudest;
-            if(webrtcGroupSource.loudestMode) {
-                reservedForLoudest = [layoutRects.splice(0, 1)[0]]
-            }
-
-            layoutRects = layoutRects.reverse();
-            log('updateWebRTCCanvasLayout: rects reservedForPresenter', JSON.stringify(reservedForPresenter));
-            log('updateWebRTCCanvasLayout: rects reservedForLoudest', reservedForLoudest);
-            log('updateWebRTCCanvasLayout: rects new', JSON.stringify(layoutRects));
-            //log('updateWebRTCCanvasLayout layout result', JSON.stringify(layoutRects));
-            log('updateWebRTCCanvasLayout: order new', JSON.stringify(allWebRTCSources.map(function (o) {
-                return {id: o.id, rect: o.rect}
-            })));
-
-            let activeWebRTCSources = allWebRTCSources.filter(function (o) {
-                return o.active == true;
-            });
-
-            webrtcGroupSource.sources = allWebRTCSources;
-            activeWebRTCSources.reverse();
-            log('distributeRectsForOtherStreams for BEFORE', activeWebRTCSources.length);
-
-            //assign layout rects to all sources that are supposed to be rendered on canvas
-            //for(let r = 0; r < allWebRTCSources.length; r++){
-            let layoutIsUpdating = false;
-            for(let r = activeWebRTCSources.length - 1; r >= 0; r--){
-                let newRectOfStream;
-                //log('distributeRectsForOtherStreams for', layoutRects.length);
-                if(!activeWebRTCSources[r].rect) {
-                    activeWebRTCSources[r].rect = new DOMRect(0, 0, 0, 0);
+            let args = Array.prototype.slice.call(arguments);
+            return new Promise(function (resolve, reject) {
+                log('updateWebRTCCanvasLayout start', layoutName, groupSceneItem)
+                console.log('updateWebRTCCanvasLayout start', layoutName, groupSceneItem)
+                console.trace();
+                function getTransitionTime() {
+                    if (animationLength != null) return animationLength;
+                    return groupSceneItem.currentLayout == 'loudestFullScreen' && groupSceneItem.loudestMode ? 0 : 300
                 }
 
-                log('distributeRectsForOtherStreams for START', activeWebRTCSources[r], activeWebRTCSources[r].screenSharing);
+                const sceneId = groupSceneItem.sceneId;
+                const scene = _scenes.filter(function(s) { return s.id == sceneId; })[0];
 
-                if((screensharingLayout && activeVideosOfUserWhoShares.indexOf(activeWebRTCSources[r]) != -1)) {
-                    //first rects are reserved for the user who shares screen
-                    //OR first rect are reserved for the loudest source
-                    log('distributeRectsForOtherStreams 1');
+                if (groupSceneItem.pendingLayoutUpdate) {
+                    //log('updateWebRTCCanvasLayout: pendingLayoutUpdate: cancel')
+                    groupSceneItem.layoutUpdateQueue.push({ args: args });
+                    return resolve();
+                }
 
-                    /* newRectOfStream = layoutRects[r];
-                    layoutRects.splice(r, 1); */
-                    if(activeWebRTCSources[r].screenSharing) {
-                        newRectOfStream = reservedForPresenter.splice(0, 1)[0];
-                    } else {
-                        newRectOfStream = reservedForPresenter.shift();
+                console.log('updateWebRTCCanvasLayout start 111', sceneId, layoutName, groupSceneItem)
+
+                groupSceneItem.pendingLayoutUpdate = true;
+
+                if (layoutName == 'loudestFullScreen' || (!layoutName && groupSceneItem.currentLayout == 'loudestFullScreen')) {
+                    groupSceneItem.loudestMode = true;
+                    layoutName = 'loudestFullScreen'
+                } else if (layoutName == 'floatingScreenSharing' || (!layoutName && groupSceneItem.currentLayout == 'floatingScreenSharing')) {
+                    groupSceneItem.loudestMode = true;
+                    layoutName = 'floatingScreenSharing'
+                } else {
+                    groupSceneItem.loudestMode = false;
+                }
+
+                log('updateWebRTCCanvasLayout: layoutChanged = ', layoutName, groupSceneItem.currentLayout, !groupSceneItem.loudestMode, (layoutName != groupSceneItem.currentLayout && !groupSceneItem.loudestMode))
+
+                var layoutChanged = false;
+                if (layoutName && ((layoutName != groupSceneItem.currentLayout && !groupSceneItem.loudestMode) || (layoutName == 'tiledStreamingLayout' && groupSceneItem.currentLayout == 'tiledStreamingLayout' && groupSceneItem.currentLayoutMode == 'audioOnly'))) {
+                    layoutChanged = true;
+                    log('updateWebRTCCanvasLayout: layoutChanged true1');
+                }
+
+                if (layoutName == 'audioOnly') {
+                    groupSceneItem.currentLayoutMode = 'audioOnly';
+                } else if (layoutName) {
+                    groupSceneItem.currentLayoutMode = 'regular';
+                }
+
+                log('updateWebRTCCanvasLayout: layoutChanged true2', groupSceneItem.layoutManager.currentRects.length, _webrtcUsers.size);
+
+
+                var allWebRTCSources = [...groupSceneItem.childItems];             
+
+                function swapSceneItems(sourcesToShow, currentUsersItems, webrtcUser) {
+
+                    function swapItems(itemToFind, itemToInsert) {
+                        let replaced = false;
+                        for (let n = allWebRTCSources.length - 1; n >= 0; n--) {
+                            if (allWebRTCSources[n] == itemToFind) {
+                                allWebRTCSources.splice(n, 1, itemToInsert);
+
+                                return true;
+                            }
+                        }
+                        return replaced;
                     }
-                } else if (webrtcGroupSource.loudestMode && loudestSource == activeWebRTCSources[r]){
-                    newRectOfStream = reservedForLoudest.shift();
-                    log('updateWebRTCCanvasLayout 2')
-                }/*  else if(layoutChanged) {
+                    function insertAfter(itemToFind, itemToInsert) {
+                        for (let n = allWebRTCSources.length - 1; n >= 0; n--) {
+                            if (allWebRTCSources[n] == itemToFind) {
+                                allWebRTCSources.splice(n + 1, 0, itemToInsert);
+
+                                return true
+                                break;
+                            }
+                        }
+                        return false;
+                    }
+
+                    function removeItem(itemToRemove) {
+                        if(!itemToRemove) return false;
+                        for (let n = allWebRTCSources.length - 1; n >= 0; n--) {
+                            if (allWebRTCSources[n] == itemToRemove) {
+                                allWebRTCSources.splice(n, 1);
+
+                                return true
+                                break;
+                            }
+                        }
+                        return false;
+                    }
+
+                    function addOnTheBeginning(item) {
+                        allWebRTCSources.splice(0, 0, item);
+                    }
+
+                    let cameraSceneItem = currentUsersItems.camera;
+                    if(sourcesToShow.camera && !cameraSceneItem) {
+                        cameraSceneItem = new SceneItem(webrtcUser.sources.camera);
+                        cameraSceneItem.parentGroup = groupSceneItem;
+                    }
+                    let screenSceneItem = currentUsersItems.screen;
+                    if(sourcesToShow.screen && !screenSceneItem) {
+                        screenSceneItem = new SceneItem(webrtcUser.sources.screen);
+                        screenSceneItem.parentGroup = groupSceneItem;
+                        screenSceneItem.params.flip = false;
+                    }
+
+                    let audioSceneItem = currentUsersItems.audio;
+                    if(!audioSceneItem) {
+                        audioSceneItem = new SceneItem(webrtcUser.sources.audio);
+                        audioSceneItem.parentGroup = groupSceneItem;
+                    }
+
+                    if(sourcesToShow.camera && sourcesToShow.screen) {
+                        if(!currentUsersItems.camera) {
+                            if(currentUsersItems.audio) {
+                                swapItems(currentUsersItems.audio, cameraSceneItem);
+                            } else {
+                                addOnTheBeginning(cameraSceneItem);
+                            }
+                        }
+                        if(!currentUsersItems.screen) {
+                            insertAfter(currentUsersItems.camera || cameraSceneItem, screenSceneItem);
+                        }
+
+                        removeItem(currentUsersItems.audio);
+
+                    } else if (sourcesToShow.camera) {
+                        let replaced = false;
+                        if (!currentUsersItems.camera) {
+                            if (currentUsersItems.screen) {
+                                replaced = swapItems(currentUsersItems.screen, cameraSceneItem);
+                                removeItem(currentUsersItems.audio);
+                            }
+                            if (!replaced && currentUsersItems.audio) {
+                                replaced = swapItems(currentUsersItems.audio, cameraSceneItem);
+                            }
+
+                            if (!replaced) {
+                                addOnTheBeginning(cameraSceneItem);
+                            }
+                        } else {
+                            removeItem(currentUsersItems.audio);
+                            removeItem(currentUsersItems.screen);
+                        }
+                    } else if(sourcesToShow.screen) {
+                        let replaced = false;
+                        if (!currentUsersItems.screen) {
+                            if (currentUsersItems.camera) {
+                                replaced = swapItems(currentUsersItems.camera, screenSceneItem);
+                                removeItem(currentUsersItems.audio);
+                            }
+                            if (!replaced && currentUsersItems.audio) {
+                                replaced = swapItems(currentUsersItems.audio, screenSceneItem);
+                            }
+
+                            if (!replaced) {
+                                addOnTheBeginning(screenSceneItem);
+                            }
+                        } else {
+                            removeItem(currentUsersItems.audio);
+                            removeItem(currentUsersItems.camera);
+                        }
+                        
+                    } else {
+                        if (!currentUsersItems.audio) {
+                            let replaced = false;
+                            if (currentUsersItems.camera) {
+                                replaced = swapItems(currentUsersItems.camera, audioSceneItem);
+                                removeItem(currentUsersItems.screen);
+                            }
+
+                            if (!replaced && currentUsersItems.screen) {
+                                replaced = swapItems(currentUsersItems.screen, audioSceneItem);
+                            }
+
+                            if (!replaced) {
+                                addOnTheBeginning(audioSceneItem);
+                            }
+                        } else {
+                            removeItem(currentUsersItems.screen);
+                            removeItem(currentUsersItems.camera);
+                        }
+                    }
+
+                }
+                
+                for (let [participantId, webrtcUser] of _webrtcUsers) {
+                    let participant = webrtcUser.participant;
+                    let sceneItems = {
+                        audio: null,
+                        camera: null,
+                        screen: null
+                    };
+                    for(let c in allWebRTCSources) {
+                        if(allWebRTCSources[c].source.participant != participant) continue;
+                        sceneItems[allWebRTCSources[c].source.purpose] = allWebRTCSources[c];
+                    }
+
+                    if(participant.localMediaControlsState.camera && participant.localMediaControlsState.screen){
+                        swapSceneItems({
+                            camera: webrtcUser.sources.camera,
+                            screen: webrtcUser.sources.screen
+                        }, sceneItems, webrtcUser);
+                    } else if(participant.localMediaControlsState.camera) {
+                        swapSceneItems({
+                            camera: webrtcUser.sources.camera,
+                        }, sceneItems, webrtcUser);
+                    } else if(participant.localMediaControlsState.screen) {
+                        swapSceneItems({
+                            screen: webrtcUser.sources.screen,
+                        }, sceneItems, webrtcUser);
+                    } else {
+                        swapSceneItems({
+                            audio: webrtcUser.sources.audio,
+                        }, sceneItems, webrtcUser);
+                    }
+                }
+
+                if (groupSceneItem.layoutManager.currentRects.length != allWebRTCSources.length) {
+                    layoutChanged = true;
+
+                    log('updateWebRTCCanvasLayout: layoutChanged true2');
+                }
+
+                var videoTracksOfUserWhoShares = [];
+                //if user has screensharing tracks and current layout is any of *screensharing, we should take ALL videos of this user 
+                //and put it at the beginning of webrtc group as layout rectangles are generated in corresponding order - (first rects - for screensharing and for the videos
+                //of the user who shares screen, next - all the rest rectangles)
+                let screensharingLayout = layoutName == 'screenSharing' || layoutName == 'audioScreenSharing' || layoutName == 'sideScreenSharing' || layoutName == 'floatingScreenSharing'
+                    || ((groupSceneItem.currentLayout == 'screenSharing' || groupSceneItem.currentLayout == 'audioScreenSharing' || groupSceneItem.currentLayout == 'sideScreenSharing' || groupSceneItem.currentLayout == 'floatingScreenSharing') && !layoutName)
+                if (screensharingLayout) {
+                    log('updateWebRTCCanvasLayout: sdaraort streams')
+
+                    // check if there are new screensharing streams added
+                    for (let r = 0; r < allWebRTCSources.length; r++) {
+                        if (!allWebRTCSources[r].source.screenSharing) continue;
+
+                        let screenSharingSceneItem = allWebRTCSources[r];
+                        allWebRTCSources.splice(r, 1);
+                        videoTracksOfUserWhoShares.unshift(screenSharingSceneItem)
+
+                        //add video from cameras after screensharings videos (so screensharing is on background of other videos)
+                        for (let k = allWebRTCSources.length - 1; k >= 0; k--) {
+                            if (allWebRTCSources[k].source.participant != screenSharingSceneItem.source.participant) continue;
+
+                            if (!allWebRTCSources[k].source.screenSharing) {
+                                videoTracksOfUserWhoShares.push(allWebRTCSources[k])
+                                allWebRTCSources.splice(k, 1);
+                            }
+                        }
+
+                        break;
+                    }
+
+                    allWebRTCSources = videoTracksOfUserWhoShares.concat(allWebRTCSources);
+                    groupSceneItem.activePresenterSources = videoTracksOfUserWhoShares;
+                } else {
+                    groupSceneItem.activePresenterSources = [];
+                    //if it's not any of screensharing layouts, remove screensharing videos from layout
+                    for (let k = allWebRTCSources.length - 1; k >= 0; k--) {
+                        if (allWebRTCSources[k].screenSharing) {
+                            allWebRTCSources.splice(k, 1);
+                        }
+                    }
+                }
+
+                /* let loudestSource;
+                if (groupSceneItem.loudestMode) {
+                    //we have specific scenario for floatingScreenSharing layout. This layout shows 1) presenter 2) his screensharing
+                    //3) the loudest person (except presenter) in the room. So we need to find the loudest person except presenter
+                    //and move him to the index 3 
+                    if (layoutName == 'floatingScreenSharing' || (!layoutName && groupSceneItem.currentLayout == 'floatingScreenSharing')) {
+                        let allExceptPresenter = allWebRTCSources.filter(function (o) {
+                            if (videoTracksOfUserWhoShares.indexOf(o) != -1) {
+                                return false;
+                            } else {
+                                return true;
+                            }
+                        });
+
+                        if (allExceptPresenter.length != 0) {
+                            let loudest = allExceptPresenter.reduce(function (current, previous) {
+                                return current.audioLevel >= previous.audioLevel ? current : previous;
+                            }, allExceptPresenter[0])
+                            for (let k in allWebRTCSources) {
+                                if (allWebRTCSources[k] == loudest) {
+                                    loudestSource = allWebRTCSources.splice(k, 1)[0];
+                                    allWebRTCSources.splice(0, 0, loudestSource);
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        for (let k in allWebRTCSources) {
+                            if (allWebRTCSources[k].screenSharing || !allWebRTCSources[k].loudest) continue;
+                            loudestSource = allWebRTCSources.splice(k, 1)[0];
+                            allWebRTCSources.unshift(loudestSource);
+                            break;
+                        }
+                    }
+                } */
+
+                //log('updateWebRTCCanvasLayout: groupSceneItem.currentLayoutMode', groupSceneItem.currentLayoutMode)
+                //log('updateWebRTCCanvasLayout: screensharing added', allWebRTCSources.map(o=>o.name), allWebRTCSources)
+
+                //if current layout mode is "audioOnly", remove all video tracks except .mainStream = true, and change kind of rest video tracks to "audio"
+                /* if (groupSceneItem.currentLayoutMode == 'audioOnly') {
+                    let onlyAudioStreams = [];
+                    for (let s in allWebRTCSources) {
+                        if (allWebRTCSources[s].mainStream) {
+                            allWebRTCSources[s].statePerScene[sceneId].kind = 'audio';
+                            onlyAudioStreams.push(allWebRTCSources[s]);
+                        }
+                    }
+                    allWebRTCSources = onlyAudioStreams;
+                } else if (layoutName == 'audioScreenSharing' || (!layoutName && groupSceneItem.currentLayout == 'audioScreenSharing')) {
+                    //if current layout is "audioScreenSharing", leave only one video track on canvas (track whose .screenSharing prop is true)
+                    //and change the kind of rest video tracks (.mainStream == true) to 'audio'
+                    //log('updateWebRTCCanvasLayout: audioScreenSharing')
+
+                    let screensharingPlusAudio = [];
+                    for (let s in allWebRTCSources) {
+                        if (parseInt(s) == 0) {
+                            screensharingPlusAudio.push(allWebRTCSources[s]);
+                        } else if (allWebRTCSources[s].mainStream) {
+                            allWebRTCSources[s].statePerScene[sceneId].kind = 'audio';
+                            screensharingPlusAudio.push(allWebRTCSources[s]);
+                        }
+                    }
+                    allWebRTCSources = screensharingPlusAudio;
+                } else if (layoutName == 'floatingScreenSharing' || (!layoutName && groupSceneItem.currentLayout == 'floatingScreenSharing')) {
+                    allWebRTCSources = allWebRTCSources.splice(0, 3);
+                } */
+
+                //log('updateWebRTCCanvasLayout: audio layout applied', allWebRTCSources.map(o=>o.name), allWebRTCSources)
+                //log('updateWebRTCCanvasLayout: layoutName', groupSceneItem.currentLayout, layoutName)
+
+                //generate layout rectangles depending on layout name (if it is passed to this func, or groupSceneItem.currentLayout otherwise)
+                let streamsNum = allWebRTCSources.length;
+
+                createTransitionItems();
+                let layoutRects;
+                let prevLayoutName = groupSceneItem.currentLayout;
+                if (layoutName != null && layoutName != 'audioOnly') {
+                    //log('updateWebRTCCanvasLayout layout', layoutName, streamsNum);
+
+                    layoutRects = groupSceneItem.layoutManager.layoutGenerator(layoutName, streamsNum);
+                    groupSceneItem.currentLayout = layoutName;
+                    groupSceneItem.currentLayoutMode = 'regular';
+                } else {
+                    if (layoutName == 'audioOnly' || (!layoutName && groupSceneItem.currentLayoutMode == 'audioOnly')) {
+                        //log('updateWebRTCCanvasLayout layout 2', layoutName, streamsNum);
+
+                        layoutRects = groupSceneItem.layoutManager.layoutGenerator('tiledStreamingLayout', streamsNum);
+                        groupSceneItem.currentLayout = 'tiledStreamingLayout';
+                        groupSceneItem.currentLayoutMode = 'audioOnly';
+                    } else if (groupSceneItem.currentLayout != null) {
+                        //log('updateWebRTCCanvasLayout layout currentLayout', groupSceneItem.currentLayout);
+
+                        layoutRects = groupSceneItem.layoutManager.layoutGenerator(groupSceneItem.currentLayout, streamsNum);
+                        groupSceneItem.currentLayoutMode = 'regular';
+                    } else {
+                        //log('updateWebRTCCanvasLayout layout tiledStreamingLayout');
+
+                        layoutRects = groupSceneItem.layoutManager.layoutGenerator(groupSceneItem.params.defaultLayout, streamsNum);
+                        //log('updateWebRTCCanvasLayout layout tiledStreamingLayout after', layoutRects);
+
+                        groupSceneItem.currentLayout = groupSceneItem.params.defaultLayout;
+                        groupSceneItem.currentLayoutMode = 'regular';
+                    }
+                }
+                //log('updateWebRTCCanvasLayout: rects new', JSON.stringify(layoutRects));
+
+                layoutRects = [...layoutRects];
+
+                let reservedForPresenter = [];
+                let activeVideosOfUserWhoShares = videoTracksOfUserWhoShares;
+                if (screensharingLayout && activeVideosOfUserWhoShares.length != 0) {
+                    reservedForPresenter = layoutRects.splice(0, activeVideosOfUserWhoShares.length);
+                }
+
+                let reservedForLoudest;
+                if (groupSceneItem.loudestMode) {
+                    reservedForLoudest = [layoutRects.splice(0, 1)[0]]
+                }
+
+                layoutRects = layoutRects.reverse();
+                log('updateWebRTCCanvasLayout: rects reservedForPresenter', JSON.stringify(reservedForPresenter));
+                log('updateWebRTCCanvasLayout: rects reservedForLoudest', reservedForLoudest);
+                log('updateWebRTCCanvasLayout: rects new', JSON.stringify(layoutRects));
+                //log('updateWebRTCCanvasLayout layout result', JSON.stringify(layoutRects));
+                log('updateWebRTCCanvasLayout: order new', JSON.stringify(allWebRTCSources.map(function (o) {
+                    return { id: o.id, rect: o.rect }
+                })));
+
+                let activeWebRTCSources = [...allWebRTCSources];
+
+                groupSceneItem.childItems = allWebRTCSources;
+                activeWebRTCSources.reverse();
+                log('distributeRectsForOtherStreams for BEFORE', activeWebRTCSources.length);
+
+                //assign layout rects to all sources that are supposed to be rendered on canvas
+                //for(let r = 0; r < allWebRTCSources.length; r++){
+                let layoutIsUpdating = false;
+                for (let r = activeWebRTCSources.length - 1; r >= 0; r--) {
+                    let newRectOfStream;
+                    //log('distributeRectsForOtherStreams for', layoutRects.length);
+                    if (!activeWebRTCSources[r].rect) {
+                        activeWebRTCSources[r].rect = new DOMRect(0, 0, 0, 0);
+                    }
+
+                    log('distributeRectsForOtherStreams for START', activeWebRTCSources[r], activeWebRTCSources[r].screenSharing);
+
+                    if ((screensharingLayout && activeVideosOfUserWhoShares.indexOf(activeWebRTCSources[r]) != -1)) {
+                        //first rects are reserved for the user who shares screen
+                        //OR first rect are reserved for the loudest source
+                        log('distributeRectsForOtherStreams 1');
+
+                        /* newRectOfStream = layoutRects[r];
+                        layoutRects.splice(r, 1); */
+                        if (activeWebRTCSources[r].screenSharing) {
+                            newRectOfStream = reservedForPresenter.splice(0, 1)[0];
+                        } else {
+                            newRectOfStream = reservedForPresenter.shift();
+                        }
+                    } else if (groupSceneItem.loudestMode && loudestSource == activeWebRTCSources[r]) {
+                        newRectOfStream = reservedForLoudest.shift();
+                        log('updateWebRTCCanvasLayout 2')
+                    }/*  else if(layoutChanged) {
                     //log('distributeRectsForOtherStreams layoutChange=true');
                     //to avoid situation when a source randomly changes it's position on canvas
                     let closestRectInfo = findClosestRectIndex(activeWebRTCSources[r].rect, layoutRects, []);
@@ -2056,24 +1827,25 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                     layoutRects.splice(closestRectInfo.index, 1);
                 } */ else {
-                    log('updateWebRTCCanvasLayout 3')
+                        log('updateWebRTCCanvasLayout 3')
 
-                    newRectOfStream = layoutRects.pop();
-                    
-                    //layoutRects.splice(r, 1);
+                        newRectOfStream = layoutRects.pop();
+
+                        //layoutRects.splice(r, 1);
+                    }
+                    log('distributeRectsForOtherStreams for result', newRectOfStream);
+
+                    layoutIsUpdating = true;
+                    let starttime = performance.now();
+                    let rectToUpdate = activeWebRTCSources[r].rect;
+                    let startPositionRect = { y: rectToUpdate.y, x: rectToUpdate.x, width: rectToUpdate.width, height: rectToUpdate.height };
+                    activeWebRTCSources[r].rect = newRectOfStream;
+                    //moveit(rectToUpdate, newRectOfStream, startPositionRect, getTransitionTime(), starttime, activeWebRTCSources[r], parseInt(r) == 0 ? notPendingAnymore : null);
                 }
-                log('distributeRectsForOtherStreams for result', newRectOfStream);
 
-                layoutIsUpdating = true;
-                let starttime = performance.now();
-                let rectToUpdate = activeWebRTCSources[r].rect;
-                let startPositionRect = {y:rectToUpdate.y, x:rectToUpdate.x, width:rectToUpdate.width,height:rectToUpdate.height};
-                moveit(rectToUpdate, newRectOfStream, startPositionRect, getTransitionTime(), starttime, activeWebRTCSources[r], parseInt(r) == 0 ? notPendingAnymore : null);
-            }
-
-            //if(screensharingLayout) {
-                //webrtcGroupSource.sources.reverse();
-                webrtcGroupSource.sources.sort((firstValue, secondValue) => {
+                //if(screensharingLayout) {
+                //groupSceneItem.sources.reverse();
+                groupSceneItem.childItems.sort((firstValue, secondValue) => {
 
                     var indexA = activeWebRTCSources.indexOf(firstValue);
                     var indexB = activeWebRTCSources.indexOf(secondValue);
@@ -2088,35 +1860,36 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                     // Sort based on the order in arrayB
                     return indexA - indexB;
-                 });
-            //}
+                });
+                //}
 
-            log('updateWebRTCCanvasLayout reversed', webrtcGroupSource.sources);
+                log('updateWebRTCCanvasLayout reversed', groupSceneItem.childItems);
 
-            //if layout is floatingScreenSharing, then screensharing video should be above camera videos 
-            //(this is exceptions as usually screen sharing video is full-screen and below other video)
-            if(webrtcGroupSource.currentLayout == 'floatingScreenSharing' && allWebRTCSources.length >= 2) {
-                webrtcGroupSource.sources.splice(0, 0, allWebRTCSources.splice(1, 1)[0]);
-            }
-            _activeScene.eventDispatcher.dispatch('webrtcLayoutUpdated', {
-                layoutChanged: prevLayoutName !== webrtcGroupSource.currentLayout,
-                currentLayout: webrtcGroupSource.currentLayout,
-                prevLayoutName: prevLayoutName
-            });
-            
-            if(!layoutIsUpdating) {
-                notPendingAnymore();
-            }
-            function notPendingAnymore() {
-                log('notPendingAnymore')
-                webrtcGroupSource.pendingLayoutUpdate = false;
+                //if layout is floatingScreenSharing, then screensharing video should be above camera videos 
+                //(this is exceptions as usually screen sharing video is full-screen and below other video)
+                if (groupSceneItem.currentLayout == 'floatingScreenSharing' && groupSceneItem.childItems.length >= 2) {
+                    groupSceneItem.childItems.splice(0, 0, groupSceneItem.childItems.splice(1, 1)[0]);
+                }
 
-                if(webrtcGroupSource.layoutUpdateQueue.length != 0) {
-                    let queueItem = webrtcGroupSource.layoutUpdateQueue.splice(0, 1)[0];
+                groupSceneItem.pendingLayoutUpdate = false;
+                scene.eventDispatcher.dispatch('webrtcLayoutUpdated', {
+                        layoutChanged: prevLayoutName !== groupSceneItem.currentLayout,
+                        currentLayout: groupSceneItem.currentLayout,
+                        prevLayoutName: prevLayoutName
+                    });
+
+                    return 
+                /* if (groupSceneItem.layoutUpdateQueue.length != 0) {
+                    let queueItem = groupSceneItem.layoutUpdateQueue.splice(0, 1)[0];
                     updateWebRTCLayout.apply(null, queueItem.args)
                     return;
-                }
-            }
+                } */
+            });
+
+        }
+
+        function createTransitionItems() {
+
         }
 
         function getLoudestSource(webrtcGroup) {
@@ -2312,7 +2085,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
 
         var _fpsData = 0;
-    
+
         function drawVideosOnCanvas() {
             if(!_isActive) return;
             if (_isRendering) {
@@ -2349,25 +2122,57 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
             }
 
+            // 1. advance animations and drop items whose exit has finished
+            const frameNow = performance.now();
             for(let i = _activeScene.visualSources.length - 1; i >= 0; i--) {
-            //for(let i = 0; i < _activeScene.visualSources.length; i++) {
+                let item = _activeScene.visualSources[i];
+                if(item.active == false || item.sourceType == 'group' || typeof item.tick !== 'function') continue;
+
+                item.tick(frameNow);
+                if (item.isFinished()) {
+                    item.parentGroup.items.delete(item.key);   // fade finished → remove
+                    _activeScene.visualSources.splice(i, 1);
+                }
+            }
+            // 2. z changes during animations (depth switch at p = 0.5, moving boost, held items) → re-sort every frame
+            sortGroupItemsByZ(_activeScene.visualSources);
+
+            // 3. draw
+            for(let i = _activeScene.visualSources.length - 1; i >= 0; i--) {
                 if(_activeScene.visualSources[i].active == false || _activeScene.visualSources[i].sourceType == 'group') continue;
 
-                let streamData = _activeScene.visualSources[i];
+                let sceneItem = _activeScene.visualSources[i];
 
-                if(streamData.sourceType == 'image') {
-                    drawImage(streamData);
-                } else if(streamData.sourceType == 'video' || streamData.sourceType == 'videoInput') {
-                    drawVideo(streamData);
-                } else if(streamData.sourceType == 'webrtc' && streamData.kind == 'video') {
-                    drawSingleVideoOnCanvas(streamData.htmlVideoEl, streamData, _size.width, _size.height, streamData.htmlVideoEl.videoWidth, streamData.htmlVideoEl.videoHeight);
-                    streamData.eventDispatcher.dispatch('userRendered')
+                // scene transition: matched items are drawn at the tween's rect (read by drawRect)
+                let tween = _transitionData.transitionSceneItems.get(sceneItem);
+                //console.log('tween', tween)
+                sceneItem.transitionRect = tween ? tween.currrentRect() : null;
+                if(tween) {
+                    //console.log('tween', tween.currrentRect().x)
+                }
 
-                } else if(streamData.sourceType == 'webrtc' && streamData.kind == 'audio') {
-                    drawSingleAudioOnCanvas(streamData);
-                    streamData.eventDispatcher.dispatch('userRendered')
+                // fade in/out (enter/exit animations)
+                let itemOpacity = sceneItem.visual ? sceneItem.visual.opacity : 1;
+                if (itemOpacity <= 0) continue;
+                _inputCtx.save();
+                _inputCtx.globalAlpha = itemOpacity;
+
+                if(sceneItem.source.sourceType == 'image') {
+                    drawImage(sceneItem);
+                } else if(sceneItem.source.sourceType == 'video' || sceneItem.source.sourceType == 'videoInput') {
+                    drawVideo(sceneItem);
+                } else if(sceneItem.source.sourceType == 'webrtc' && sceneItem.source.kind == 'video'/*  && sceneItem.source.htmlVideoEl != null */) {
+                    //drawSingleVideoOnCanvas(sceneItem.source.htmlVideoEl, sceneItem, _size.width, _size.height, sceneItem.source.htmlVideoEl.videoWidth, sceneItem.source.htmlVideoEl.videoHeight);
+                    drawSingleVideoOnCanvas(sceneItem);
+                    sceneItem.source.eventDispatcher.dispatch('userRendered')
+
+                } else if(sceneItem.source.sourceType == 'webrtc' && sceneItem.source.kind == 'audio') {
+                    drawSingleAudioOnCanvas(sceneItem);
+                    sceneItem.source.eventDispatcher.dispatch('userRendered')
 
                 }
+
+                _inputCtx.restore();
             }
 
             for(let i = _activeScene.additionalSources.length - 1; i >= 0; i--) {
@@ -2537,41 +2342,43 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         }
 
-        function drawSingleVideoOnCanvas(localVideo, data, canvasWidth, canvasHeight, videoWidth, videoHeight) {
-            if(data.participant.online == false) return;
+        function drawSingleVideoOnCanvas(sceneItem) {
+            //if(data.participant.online == false) return;
             //_inputCtx.translate(data.rect.x, data.rect.y);
 
-
-            var currentWidth = data.htmlVideoEl.videoWidth;
-            var currentHeight = data.htmlVideoEl.videoHeight;
+            let localVideo = sceneItem.source.htmlVideoEl;
+            var currentWidth = localVideo.videoWidth;
+            var currentHeight = localVideo.videoHeight;
 
             /*if(data.widthLog != null && data.heightLog != null) {
                 if(data.widthLog !=currentWidth || data.heightLog != currentHeight) {
                     log('dimensions changed width: ' + data.widthLog + ' -> ' + currentWidth);
                     log('dimensions changed height: ' + data.heightLog + ' -> ' + currentHeight);
                 }
-            }*/
+            }
 
             data.widthLog = currentWidth;
             data.heightLog = currentHeight;
             data.widthLog = currentWidth;
-            data.heightLog = currentHeight;
+            data.heightLog = currentHeight;*/
 
             //if(!data.screenSharing) {
-            if(data.params.displayVideo == 'cover') {
-                var widthToGet = data.rect.width, heightToGet = data.rect.height, ratio = data.rect.width / data.rect.height;
+            
+            let rect = sceneItem.drawRect; // includes the scene-transition rect (set in the render loop)
+            if(sceneItem.params.displayVideo == 'cover') {
+                var widthToGet = rect.width, heightToGet = rect.height, ratio = rect.width / rect.height;
                 var x, y;
 
-                var scale = Math.max( data.rect.width / currentWidth, (data.rect.height / currentHeight));
+                var scale = Math.max( rect.width / currentWidth, (rect.height / currentHeight));
 
-                widthToGet =  data.rect.width / scale;
+                widthToGet =  rect.width / scale;
                 heightToGet = currentHeight;
-                //log('draw', widthToGet / heightToGet, data.rect.width / data.rect.height)
+                //log('draw', widthToGet / heightToGet, rect.width / rect.height)
 
-                if((widthToGet / heightToGet).toFixed(2) != (data.rect.width / data.rect.height).toFixed(2)) {
+                if((widthToGet / heightToGet).toFixed(2) != (rect.width / rect.height).toFixed(2)) {
                     //log('draw if1')
                     widthToGet = currentWidth;
-                    heightToGet = data.rect.height / scale;
+                    heightToGet = rect.height / scale;
 
                     x = 0;
                     y = ((currentHeight / 2) - (heightToGet / 2));
@@ -2580,12 +2387,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     x = ((currentWidth / 2) - (widthToGet / 2));
                     y = 0;
                 }
-                /* if size is smaller than rect widthToGet = data.rect.width / scale;
-                heightToGet = data.rect.height / scale;*/
-                let rectX = data.rect.x;
-                if (data.params.flip) {
+                /* if size is smaller than rect widthToGet = rect.width / scale;
+                heightToGet = rect.height / scale;*/
+                let rectX = rect.x;
+                if (sceneItem.params.flip) {
                     _inputCtx.save();
-                    _inputCtx.translate(data.rect.width, 0);
+                    _inputCtx.translate(rect.width, 0);
                     _inputCtx.scale(-1, 1);
                     rectX = Math.sign(rectX) == 1 ? -Math.abs(rectX) : Math.abs(rectX);
                     draw();
@@ -2598,27 +2405,27 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     _inputCtx.drawImage( localVideo,
                         x, y,
                         widthToGet, heightToGet,
-                        rectX, data.rect.y,
-                        data.rect.width, data.rect.height);
+                        rectX, rect.y,
+                        rect.width, rect.height);
                 }
             } else {
                 _inputCtx.fillStyle = "#000000";
-                _inputCtx.fillRect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
+                _inputCtx.fillRect(rect.x, rect.y, rect.width, rect.height);
 
-                var hRatio = data.rect.width / currentWidth;
-                var vRatio = data.rect.height / currentHeight;
+                var hRatio = rect.width / currentWidth;
+                var vRatio = rect.height / currentHeight;
                 var ratio  = Math.min ( hRatio, vRatio );
 
                 var outWidth = currentWidth*ratio;
                 var outHeight = currentHeight*ratio;
-                var freeWidthPx = ( data.rect.width - outWidth ) / 2;
-                var freeHeightPx = ( data.rect.height - outHeight ) / 2
-                var centerShift_x = data.rect.x + freeWidthPx;
-                var centerShift_y = data.rect.y + freeHeightPx;
+                var freeWidthPx = ( rect.width - outWidth ) / 2;
+                var freeHeightPx = ( rect.height - outHeight ) / 2
+                var centerShift_x = rect.x + freeWidthPx;
+                var centerShift_y = rect.y + freeHeightPx;
 
                 let rectX = centerShift_x;
                 let rectWidth = currentWidth * ratio;
-                if (data.params.flip) {
+                if (sceneItem.params.flip) {
                     _inputCtx.save();
                     _inputCtx.translate(rectWidth, 0);
                     _inputCtx.scale(-1, 1);
@@ -2647,8 +2454,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
 
             _inputCtx.beginPath();
-            _inputCtx.moveTo(data.rect.x + data.rect.width, data.rect.y);
-            _inputCtx.lineTo(data.rect.x + data.rect.width, data.rect.y);
+            _inputCtx.moveTo(rect.x + rect.width, rect.y);
+            _inputCtx.lineTo(rect.x + rect.width, rect.y);
             _inputCtx.stroke();
 
             //_inputCtx.strokeRect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
@@ -2656,30 +2463,30 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         function drawSingleAudioOnCanvas(data) {
 
-            if(data.participant.online == false) return;
+            //if(data.participant.online == false) return;
 
-            //_inputCtx.clearRect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
+            //_inputCtx.clearRect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
 
-            _inputCtx.fillStyle = data.parentGroup.params.audioLayoutBgColor;
-            _inputCtx.fillRect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
+            _inputCtx.fillStyle = data.source.params.audioLayoutBgColor;
+            _inputCtx.fillRect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
 
             //drawAudioVisualization(data);
 
             var width, height;
-            if(data.participant.avatar != null) {
+            if(data.source.participant.avatar != null) {
 
-                var avatar = data.participant.avatar.image;
+                var avatar = data.source.participant.avatar.image;
                 width = avatar.naturalWidth;
                 height = avatar.naturalHeight;
 
-                var scale = Math.min( (data.rect.width / 2) / width,  (data.rect.height / 2) / height);
+                var scale = Math.min( (data.drawRect.width / 2) / width,  (data.drawRect.height / 2) / height);
                 var scaledWidth = width * scale;
                 var scaledHeight = height * scale;
                 // get the top left position of the image
-                var x = data.rect.x + (( data.rect.width / 2) - (width / 2) * scale);
+                var x = data.drawRect.x + (( data.drawRect.width / 2) - (width / 2) * scale);
                 var y;
 
-                y = data.rect.y + ((data.rect.height / 2) - (height / 2) * scale);
+                y = data.drawRect.y + ((data.drawRect.height / 2) - (height / 2) * scale);
 
                 var size = Math.min(scaledHeight, scaledWidth);
                 var radius =  size / 2;
@@ -3198,12 +3005,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
 
         function drawSimpleCircleAudioVisualization(data, x, y, radius, scale, size) {
-            let audioVisualizationTools = data.participant.voiceMeterTools;
+            let audioVisualizationTools = data.source.participant.voiceMeterTools;
             if(!audioVisualizationTools || !audioVisualizationTools.simple) return;
             var analyser = audioVisualizationTools.simple.analyser;
             //log('data.participant', analyser == null, data.participant.localMediaControlsState.mic == false)
 
-            if(analyser == null || data.participant.localMediaControlsState.mic == false) return;
+            if(analyser == null || data.source.participant.localMediaControlsState.mic == false) return;
             var bufferLength = analyser.frequencyBinCount;
             var dataArray = new Uint8Array(bufferLength);
             analyser.getByteFrequencyData(dataArray);
@@ -3211,7 +3018,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
             _inputCtx.save();
             _inputCtx.beginPath();
-            _inputCtx.rect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
+            _inputCtx.rect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
             _inputCtx.clip();
             //_inputCtx.stroke();
 
@@ -3220,7 +3027,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             _inputCtx.fillStyle = "rgba(255, 255, 255, 0.4)";
             _inputCtx.beginPath();
 
-            _inputCtx.arc(data.rect.x + (data.rect.width / 2), data.rect.y + (data.rect.height / 2), radius, 0, 2 * Math.PI);
+            _inputCtx.arc(data.drawRect.x + (data.drawRect.width / 2), data.drawRect.y + (data.drawRect.height / 2), radius, 0, 2 * Math.PI);
 
             _inputCtx.fill();
             //var radius =  size / 2  + (bass * 0.25);
@@ -3237,13 +3044,13 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             //just show bins with a value over the treshold
             var threshold = 0;
             // clear the current state
-            //_inputCtx.clearRect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
+            //_inputCtx.clearRect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
             //the max count of bins for the visualization
             var maxBinCount = dataArray.length;
 
             _inputCtx.save();
             _inputCtx.beginPath();
-            _inputCtx.rect(data.rect.x, data.rect.y, data.rect.width, data.rect.height);
+            _inputCtx.rect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
             _inputCtx.clip();
             //_inputCtx.stroke();
 
@@ -3412,12 +3219,13 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         function refreshEventListeners() {
             var webrtcSignalingLib = tool.webrtcSignalingLib;
-            var updateCanvas = function(data, eventName) {
+            var updateCanvas = Q.debounce(function (data, eventName) {
                 log('updateCanvas: event', eventName);
-                if(_isActive == true) {
+                if (_isActive == true) {
+                    updateWebRTCSourcesList();
                     updateActiveWebRTCLayouts();
                 }
-            }
+            }, 300)
 
             tool.eventDispatcher.on('beforeSwitchRoom', function (e) {
                 refreshEventListeners();
@@ -3428,6 +3236,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             webrtcSignalingLib.event.on('participantDisconnected', updateCanvas);
             webrtcSignalingLib.event.on('trackMuted', updateCanvas);
             webrtcSignalingLib.event.on('trackUnmuted', updateCanvas);
+            webrtcSignalingLib.event.on('cameraDisabled', updateCanvas);
             webrtcSignalingLib.event.on('screenHidden', updateCanvas);
             webrtcSignalingLib.event.on('screenShown', updateCanvas);
             webrtcSignalingLib.event.on('audioMuted', updateCanvas);
@@ -3447,6 +3256,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 webrtcSignalingLib.event.off('participantDisconnected', updateCanvas);
                 webrtcSignalingLib.event.off('trackMuted', updateCanvas);
                 webrtcSignalingLib.event.off('trackUnmuted', updateCanvas);
+                webrtcSignalingLib.event.off('cameraDisabled', updateCanvas);
                 webrtcSignalingLib.event.off('screenHidden', updateCanvas);
                 webrtcSignalingLib.event.off('screenShown', updateCanvas);
                 webrtcSignalingLib.event.off('audioMuted', updateCanvas);
@@ -3460,875 +3270,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 //webrtcSignalingLib.event.off('remoteScreensharingStopped', switchBackFromSideScreensharing);
             });
         }
-
-        function LayoutManager(webrtcGroupSource) {
-            var _layoutManagerContext = this;
-            var _webrtcGroupSource = webrtcGroupSource;
-            this.currentRects = [];
-            this.basicGridRects = [];
-            this.currentGenerator = null;
-
-            this.layoutGenerator = function(layoutName, numberOfRects) {
-                //log('layoutGenerator', layoutName, _webrtcGroupSource.rect)
-
-                var layouts = {
-                    tiledStreamingLayout: function (container, count) {
-                        //var size = {parentWidth: _size.width, parentHeight: _size.height};
-                        var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
-                        return tiledStreamingLayout(size, count);
-                    },
-                    screenSharing: function (container, count) {
-                        var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
-
-                        return screenSharingLayout(count, size, true);
-                    },
-                    sideScreenSharing: function (container, count) {
-                        var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
-
-                        return sideScreenSharingLayout(count, size);
-                    },
-                    floatingScreenSharing: function (container, count) {
-                        var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
-
-                        return floatingScreenSharingLayout(count, size);
-                    },
-                    audioScreenSharing: function (container, count) {
-                        var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
-
-                        return audioScreenSharingLayout(count, size, true);
-                    },
-                    loudestFullScreen: function (container, count) {
-                        var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
-
-                        return audioScreenSharingLayout(count, size, true);
-                    }
-                }
-
-                /*function getCurrentLayoutRects() {
-                    var actualLayoutRects = [];
-                    for (let i in _webrtcGroupSource.sources) {
-                        if (_webrtcGroupSource.sources[i].sourceType != 'webrtc') continue;
-                        actualLayoutRects.push({
-                            key: actualLayoutRects.length,
-                            rect: _webrtcGroupSource.sources[i].rect
-                        });
-                    }
-                    return actualLayoutRects;
-                }*/
-                
-                function getCurrentLayoutRects() {
-                    var actualLayoutRects = [];
-                    
-                    if (_layoutManagerContext.basicGridRects.length >= _layoutManagerContext.currentRects.length) {
-                    //if (screens.length >= _layoutManagerContext.currentRects.length) {
-                        for (let i in _layoutManagerContext.currentRects) {
-                            //if (_screens[i].sourceType != 'webrtc') continue;
-                            //let rect = _layoutManagerContext.currentRects[i].getBoundingClientRect();
-                            let rect = _layoutManagerContext.currentRects[i];
-                            actualLayoutRects.push({
-                                key: i,
-                                rect: rect
-                                //rect: new DOMRect(rect.x - parentRect.x, rect.y - parentRect.y, rect.width, rect.height)
-                            });
-                        }
-                    } else {
-                        for (let i in _webrtcGroupSource.sources) {
-                            if (_webrtcGroupSource.sources[i].sourceType != 'webrtc' || !_webrtcGroupSource.sources[i].active) continue;
-                            actualLayoutRects.push({
-                                key: i,
-                                rect: _webrtcGroupSource.sources[i].rect
-                            });
-                        }
-                    }
-                    return actualLayoutRects;
-                }
-
-                function findClosestRectIndex(rect, rects) {
-                    var distance = function (x1, y1, x2, y2) {
-                        return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
-                    }
-
-                    rects = rects.map(function (o, i) {
-                        return {
-                            key: i,
-                            rect: o
-                        }
-                    });
-    
-                    if (rects.length != 0) {
-    
-                        let closestRect = rects.reduce(function (prev, current, index) {
-                            return (distance(current.rect.left + (current.rect.width / 2), current.rect.top + (current.rect.height / 2), rect.left + (rect.width / 2), rect.top + (rect.height / 2)) < distance(prev.rect.left + (prev.rect.width / 2), prev.rect.top + (prev.rect.height / 2), rect.left + (rect.width / 2), rect.top + (rect.height / 2))) ? current : prev;
-                        })
-    
-                        return closestRect.key;
-    
-                    } else {
-                        return null;
-                    }
-                }
-
-                function updateRealToBasicGrid(action) {
-                    log('updateRealToBasicGrid START', action)
-
-                    var actualLayoutRects = getCurrentLayoutRects(action);
-                    var basicGridRectsClone = [..._layoutManagerContext.basicGridRects];
-
-
-                    log('updateRealToBasicGrid updateRects', _layoutManagerContext.basicGridRects.length, _layoutManagerContext.basicGridRects);
-                    log('updateRealToBasicGrid updateRects', actualLayoutRects.length);
-
-                    //for(let r = _layoutManagerContext.basicGridRects.length - 1; r >= 0 ; r--){
-                    for (let r in actualLayoutRects) {
-                        let rect = actualLayoutRects[r].rect;
-
-                        log('updateRealToBasicGrid actualLayoutRectsClone', basicGridRectsClone);
-                        log('updateRealToBasicGrid rect', rect);
-
-                        let closestIndex = findClosestRectIndex(rect, basicGridRectsClone);
-
-                        log('updateRealToBasicGrid closestIndex1', r, closestIndex);
-                        log('updateRealToBasicGrid closestIndex2', rect.x, rect.y, rect.width, rect.height);
-                        if (basicGridRectsClone[closestIndex]) {
-                            log('updateRealToBasicGrid closestIndex3 rect', basicGridRectsClone[closestIndex]);
-                        }
-
-                        if (closestIndex === null) continue;
-
-                        actualLayoutRects[r].rect = new DOMRect(basicGridRectsClone[closestIndex].x, basicGridRectsClone[closestIndex].y, basicGridRectsClone[closestIndex].width, basicGridRectsClone[closestIndex].height);
-
-                        /*var diffTop = Math.abs((newPositionRect.top + (newPositionRect.height / 2)) - (actualLayoutRects[closestIndex].rect.top + (actualLayoutRects[closestIndex].rect.height / 2)));
-                        var diffLeft = Math.abs((newPositionRect.left + (newPositionRect.width / 2)) - (actualLayoutRects[closestIndex].rect.left + (actualLayoutRects[closestIndex].rect.width / 2)));
-                        if ((diffTop + diffLeft) / 2 > 2) {
-                            actualLayoutRects[closestIndex].rect = newPositionRect;
-                        }*/
-
-                        for (let c in basicGridRectsClone) {
-                            if (parseInt(c) == closestIndex) {
-                                basicGridRectsClone.splice(c, 1);
-                            }
-                        }
-
-                    }
-
-                    let results = actualLayoutRects.map(function (o) {
-                        return o.rect;
-                    });
-
-                    return results;
-                }
-
-                function tiledStreamingLayout(container, count) {
-                    log('tiledStreamingLayout START', count, _layoutManagerContext.currentRects.length)
-                    let layoutIsSwitching = false;
-                    if (_layoutManagerContext.currentGenerator != 'tiledStreamingLayout') {
-                        layoutIsSwitching = true
-                    }
-
-                    _layoutManagerContext.currentGenerator = 'tiledStreamingLayout';
-
-                    
-                    let currentRectsNum = getCurrentLayoutRects().length;
-
-                    log('tiledStreamingLayout currentRectsNum', count, currentRectsNum, _layoutManagerContext.currentRects.length)
-        
-                    if (currentRectsNum == 0 || layoutIsSwitching) {
-                        log('tiledStreamingLayout 0')
-        
-                        _layoutManagerContext.currentRects = _layoutManagerContext.basicGridRects = build(container, count);
-                    } else {
-        
-                        if (count > currentRectsNum) {
-                            log('tiledStreamingLayout 1')
-        
-                            /* _layoutManagerContext.basicGridRects = build(container, count);
-                            let numOfEls = _layoutManagerContext.basicGridRects.length - currentRectsNum;
-                            let last = _layoutManagerContext.basicGridRects.slice(Math.max(_layoutManagerContext.basicGridRects.length - numOfEls, 0))
-        
-                            log('tiledStreamingLayout 1 last', last)
-                            
-                            _layoutManagerContext.currentRects = _layoutManagerContext.currentRects.concat(last);
-                            
-                            log('tiledStreamingLayout 1 currentRects', _layoutManagerContext.currentRects)
-
-                            _layoutManagerContext.currentRects = updateRealToBasicGrid('add'); */
-
-                            _layoutManagerContext.currentRects = build(container, count);
-                            
-        
-                        } else if (count < currentRectsNum) {
-                            log('tiledStreamingLayout 2')
-        
-                            /* _layoutManagerContext.basicGridRects = build(container, count);
-                            _layoutManagerContext.currentRects = updateRealToBasicGrid('remove'); */
-
-                            _layoutManagerContext.currentRects = build(container, count);
-                        } else {
-                            log('tiledStreamingLayout 3')
-        
-                            /* _layoutManagerContext.basicGridRects = build(container, count);
-                            _layoutManagerContext.currentRects = updateRealToBasicGrid('remove'); */
-
-                            _layoutManagerContext.currentRects = build(container, count);
-                        }
-                    }
-        
-                    return _layoutManagerContext.currentRects;
-        
-                    function build() {
-                        log('build')
-                        var size = container;
-        
-        
-                        if (count == 1) {
-                            return simpleGrid(count, size, 1);
-                        } else if (count == 2) {
-                            return simpleGrid(count, size, 2);
-                        } else if (count == 3) {
-                            return simpleGrid(count, size, 3);
-                        } else if (count == 4) {
-                            return simpleGrid(count, size, 2);
-                        } else if (count == 5) {
-                            return simpleGrid(count, size, 3);
-                        } else if (count >= 6 && count < 13) {
-                            return simpleGrid(count, size, 3);
-                        } else {
-                            return simpleGrid(count, size, 4);
-                        }
-                    }
-        
-                    function getElementSizeKeepingRatio(initSize, baseSize) {
-                        log('getElementSizeKeepingRatio', baseSize.width, initSize.width, baseSize.height, initSize.height)
-                        var ratio = Math.min(baseSize.width / initSize.width, baseSize.height / initSize.height);
-        
-                        return { width: Math.floor(initSize.width * ratio), height: Math.floor(initSize.height * ratio) };
-                    }
-        
-                    function simpleGrid(count, size, perRow, rowsNum) {
-                        //log('simpleGrid', size, count);
-                        var rects = [];
-                        var innerMargin = _webrtcGroupSource.params.tiledLayoutInnerMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutInnerMargins) : 0;
-                        var outerHorizontalMargin = _webrtcGroupSource.params.tiledLayoutOuterHorizontalMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutOuterHorizontalMargins) : 0;
-                        var outerVerticalMargin = _webrtcGroupSource.params.tiledLayoutOuterVerticalMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutOuterVerticalMargins) : 0;
-        
-                        var rectHeight;
-                        var rectWidth = ((size.parentWidth - (innerMargin * (perRow - 1)) - (outerHorizontalMargin * 2)) / perRow);
-        
-                        if (rowsNum == null) {
-                            rowsNum = Math.ceil(count / perRow);			
-                        }
-        
-                        rectHeight = (size.parentHeight - (innerMargin * (rowsNum - 1)) - (outerVerticalMargin * 2)) / rowsNum;
-                
-                        var isNextNewLast = false;
-                        var rowItemCounter = 1;
-                        var i;
-                        for (i = 1; i <= count; i++) {
-                            log('simpleGrid for', currentRow, rowsNum, i);
-        
-                            var prevRect = rects[rects.length - 1] ? rects[rects.length - 1] : new DOMRect(size.x, size.y, 0, 0);
-                            var currentRow = isNextNewLast ? rowsNum : Math.ceil(i / perRow);
-                            var isNextNewRow = rowItemCounter == perRow;
-                            isNextNewLast = isNextNewLast == true ? true : isNextNewRow && currentRow + 1 == rowsNum;
-        
-                            let x, y;
-                            if (rowItemCounter == 1) {
-                                if(rects.length == 0) {
-                                    y = (prevRect.y + prevRect.height) + outerVerticalMargin;
-                                } else {
-                                    y = (prevRect.y + prevRect.height) + innerMargin;
-                                }
-                                x = size.x + outerHorizontalMargin;
-                            } else {
-                                y = prevRect.y;
-                                x = prevRect.x + prevRect.width + innerMargin;
-                            }
-                            log('simpleGrid for y', y, i);
-        
-                            var rect = new DOMRect(x, y, rectWidth, rectHeight);
-        
-                            rects.push(rect);
-        
-                            if (rowItemCounter == perRow) {
-                                rowItemCounter = 1;
-                            } else rowItemCounter++;
-                        }
-        
-                        log('simpleGrid rects', rects, rects.length);
-        
-                        return rects;
-                        let rcts = centralizeRects(rects);
-                        log('simpleGrid centralizeRects', rcts, rcts.length);
-        
-                        return rcts;
-                    }
-        
-                    function getRectsRows(rects) {
-                        var rows = {};
-                        var i, count = rects.length;
-                        for (i = 0; i < count; i++) {
-                            var rect = rects[i];
-        
-                            if (rows[rect.top] == null) rows[rect.top] = [];
-        
-                            rows[rect.top].push({ indx: i, top: rect.top, rect: rect, side: 'none' });
-        
-                        }
-        
-                        var rowsArray = [];
-                        for (let property in rows) {
-                            if (rows.hasOwnProperty(property)) {
-                                rowsArray.push(rows[property]);
-                            }
-                        }
-        
-                        return rowsArray;
-                    }
-        
-                    function centralizeRects(rects) {
-        
-                        var centerX = container.x + container.parentWidth / 2;
-                        var centerY = container.y + container.parentHeight / 2;
-        
-                        var minY = Math.min.apply(Math, rects.map(function (r) { return r.y; }));
-                        var maxY = Math.max.apply(Math, rects.map(function (r) { return r.y + r.height; }));
-        
-                        var sortedRows = getRectsRows(rects);
-                        log('centralizeRects sortedRows', sortedRows)
-        
-                        var alignedRects = []
-                        for (let r in sortedRows) {
-                            let row = sortedRows[r].map(function (r) { return r.rect; });
-                            var rowMinX = Math.min.apply(Math, row.map(function (r) { return r.x; }));
-                            var rowMaxX = Math.max.apply(Math, row.map(function (r) { return r.x + r.width; }));
-                            var rowTotalWidth = rowMaxX - rowMinX;
-                            log('centralizeRects rowTotalWidth', rowMinX, rowMaxX, rowTotalWidth)
-                            log('centralizeRects centerX', centerX)
-                            var newXPosition = centerX - (rowTotalWidth / 2);
-                            log('centralizeRects newXPosition', newXPosition)
-        
-                            var moveAllRectsOn = newXPosition - rowMinX;
-        
-                            for (let s = 0; s < row.length; s++) {
-                                alignedRects.push(new DOMRect(row[s].left + moveAllRectsOn, row[s].top, row[s].width, row[s].height));
-                            }
-                        }
-        
-                        var totalHeight = maxY - minY;
-        
-                        var newTopPosition = centerY - (totalHeight / 2);
-                        var moveAllRectsOn = newTopPosition - minY;
-                        for (let s = 0; s < alignedRects.length; s++) {
-                            alignedRects[s] = new DOMRect(alignedRects[s].left, alignedRects[s].top + moveAllRectsOn, alignedRects[s].width, alignedRects[s].height);
-                        }
-        
-                        return alignedRects;
-                    }
-                }
-
-                function screenSharingLayout(count, size, maximized) {
-                    log('screenSharingLayout START')
-                    _layoutManagerContext.currentGenerator = 'screenSharingLayout';
-                    var rects = [];
-
-                    if (maximized) {
-                        var mainScreenRect = new DOMRect(size.x, size.y, size.parentWidth, size.parentHeight);
-                        rects.push(mainScreenRect);
-                        count--;
-                    }
-
-                    var rectWidth, rectHeight;
-                    if (_size.width > _size.height) {
-                        rectHeight = _size.height / 100 * 15.5;
-                        rectWidth = rectHeight / 9 * 16;
-                    } else {
-                        rectWidth = _size.width / 100 * 16.5;
-                        rectHeight = rectWidth / 16 * 9;
-                    }
-                    var spaceBetween = 10;
-                    var totalRects = (size.parentWidth * (size.parentHeight - 66)) / ((rectWidth + spaceBetween) * (rectHeight + spaceBetween));
-                    var perCol = Math.floor((size.parentHeight - 66) / (rectHeight + spaceBetween));
-                    var perRow = Math.floor(size.parentWidth / (rectWidth + spaceBetween));
-
-                    var side = 'right'
-                    var isNextNewLast = false;
-                    var createNewColOnRight = null;
-                    var createNewColOnLeft = null;
-                    var latestRightRect = null;
-                    var latestLeftRect = null;
-                    var colItemCounter = 1;
-                    var leftSideCounter = 0;
-                    var rightSideCounter = 0;
-                    var i;
-                    for (i = 1; i <= count; i++) {
-                        var firstRect = new DOMRect(size.parentWidth, size.parentHeight - 66, rectWidth, rectHeight)
-                        var prevRect = rects.length > 1 ? rects[rects.length - 2] : firstRect;
-                        var currentCol = isNextNewLast ? perRow : Math.ceil(i / perCol);
-                        var isNextNewCol = colItemCounter == perCol;
-                        isNextNewLast = isNextNewLast == true ? true : isNextNewCol && currentCol + 1 == perRow;
-
-                        var x, y, rect, prevRect;
-                        if (side == "right") {
-                            prevRect = latestRightRect;
-                            if (rightSideCounter > 0 && !createNewColOnRight) {
-                                y = prevRect.y - (rectHeight + spaceBetween);
-                                x = prevRect.x;
-                            } else if (createNewColOnRight) {
-                                y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
-                                x = prevRect.x - (rectWidth + spaceBetween);
-                                createNewColOnRight = false;
-                            } else {
-                                y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
-                                x = size.x + (size.parentWidth - (rectWidth + spaceBetween));
-                            }
-                            rightSideCounter++;
-
-                            rect = new DOMRect(x, y, rectWidth, rectHeight);
-                            latestRightRect = rect;
-
-                            side = 'left';
-
-                            if (rightSideCounter % perCol == 0) {
-                                createNewColOnRight = true;
-                            }
-                        } else {
-                            prevRect = latestLeftRect;
-                            if (leftSideCounter > 0 && !createNewColOnLeft) {
-                                y = prevRect.y - (rectHeight + spaceBetween);
-                                x = prevRect.x;
-                            } else if (createNewColOnLeft) {
-                                y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
-                                x = prevRect.x + prevRect.width + spaceBetween;
-                                createNewColOnLeft = false;
-                            } else {
-                                y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
-                                x = size.x + spaceBetween;
-                            }
-                            leftSideCounter++;
-
-                            rect = new DOMRect(x, y, rectWidth, rectHeight);
-                            latestLeftRect = rect;
-
-                            side = 'right';
-
-                            if (leftSideCounter % perCol == 0) {
-                                createNewColOnLeft = true;
-                            }
-                        }
-
-                        rects.push(rect);
-
-                        if (isNextNewCol) {
-                            colItemCounter = 1;
-                        } else colItemCounter++;
-                    }
-
-                    return rects;
-                }
-
-                function audioScreenSharingLayout(count, size, maximized) {
-                    var initCount = count;
-                    //log('audioScreenSharingLayout START', count)
-                    _layoutManagerContext.currentGenerator = 'audioScreenSharingLayout';
-                    var rects = [];
-
-                    if (maximized) {
-                        var mainScreenRect = new DOMRect(size.x, size.y, size.parentWidth, size.parentHeight);
-                        rects.push(mainScreenRect);
-                        count--;
-                    }
-
-                    var rectWidth, rectHeight;
-                    if (_size.width > _size.height) {
-                        rectHeight = _size.height / 100 * 15.5;
-                        rectWidth = rectHeight / 9 * 16;
-                    } else {
-                        rectWidth = _size.width / 100 * 16.5;
-                        rectHeight = rectWidth / 16 * 9;
-                    }
-
-
-                    var spaceBetween = 10;
-                    //var totalRects = (size.parentWidth * size.parentHeight) / ((rectWidth + spaceBetween) * (rectHeight + spaceBetween));
-                    var perCol = Math.floor(size.parentHeight / (rectHeight + spaceBetween));
-                    var perRow = Math.floor(size.parentWidth / (rectWidth + spaceBetween));
-                    var oneSidePerRow = Math.floor((size.parentWidth / 100 * 20) / (rectWidth + spaceBetween));
-                    var totalRects = (oneSidePerRow * perCol) * 2;
-
-                    if (totalRects < count) {
-                        var newPerCol, newPerRow, newOneSidePerRow, newTotalRects;
-                        var newRectWidth = rectWidth;
-                        var newRectHeight = rectHeight;
-                        var ratio = rectWidth / rectHeight;
-                        function decrementSize() {
-                            if (newRectWidth <= 0 || newRectHeight <= 0) return;
-                            newRectWidth = newRectWidth - 1;
-                            newRectHeight = newRectWidth / ratio;
-                            newPerCol = Math.floor(size.parentHeight / (newRectHeight + spaceBetween));
-                            newPerRow = Math.floor(size.parentWidth / (newRectWidth + spaceBetween));
-                            newOneSidePerRow = Math.floor((size.parentWidth / 100 * 20) / (newRectWidth + spaceBetween));
-
-                            newTotalRects = (newOneSidePerRow * newPerCol) * 2;
-
-                            if (newTotalRects < count) {
-                                decrementSize();
-                            }
-                        }
-
-                        decrementSize()
-                        perCol = newPerCol;
-                        perRow = newPerRow;
-                        totalRects = newTotalRects;
-                        rectWidth = newRectWidth;
-                        rectHeight = newRectHeight;
-                    }
-
-
-                    var createNewRow = null;
-                    var latestRect = null;
-                    var rowItemCounter = 0;
-                    var i;
-                    for (i = 1; i <= count; i++) {
-                        var firstRect = new DOMRect(size.parentWidth, size.parentHeight, rectWidth, rectHeight)
-                        var prevRect = rects.length > 1 ? rects[rects.length - 2] : firstRect;
-                        var currentRow = Math.ceil(i / perRow);
-
-                        var x, y, rect, prevRect;
-                        prevRect = latestRect;
-                        if (rowItemCounter > 0 && !createNewRow) {
-                            y = prevRect.y;
-                            x = prevRect.x - (rectWidth + spaceBetween);
-                        } else if (createNewRow) {
-                            y = prevRect.y - (rectHeight + spaceBetween);
-                            x = size.x + (size.parentWidth - (rectWidth + spaceBetween));
-                            createNewRow = false;
-                        } else {
-                            y = size.y + (size.parentHeight - (rectHeight + spaceBetween));
-                            x = size.x + (size.parentWidth - (rectWidth + spaceBetween));
-                        }
-                        rowItemCounter++;
-
-                        rect = new DOMRect(x, y, rectWidth, rectHeight);
-                        latestRect = rect;
-
-                        if (rowItemCounter % perRow == 0) {
-                            createNewRow = true;
-                        }
-
-                        rects.push(rect);
-                    }
-
-                    return rects;
-                }
-
-                function floatingScreenSharingLayout(count, size) {
-
-                    _layoutManagerContext.currentGenerator = 'floatingScreenSharing';
-                    
-                    let cameraRectWidth = size.parentWidth / 100 * 60;
-                    let cameraRect = new DOMRect(size.x, size.y, cameraRectWidth, size.parentHeight);
-
-                    let screensharingWidth = size.parentWidth / 100 * 47;
-                    let screensharingHeight = screensharingWidth /16 * 9;
-                    let screensharingX = size.x + size.parentWidth - screensharingWidth - (size.parentWidth / 100 * 0.7);
-                    let screensharingY = (size.y + (size.parentHeight / 2)) - (screensharingHeight / 2);
-                    let screensharingRect = new DOMRect(screensharingX, screensharingY, screensharingWidth, screensharingHeight);
-                    let loudestHeight = size.parentHeight - screensharingRect.bottom;
-                    let loudestWidth = loudestHeight / 9 * 16;
-                    let loudestUserRect = new DOMRect(cameraRect.x + cameraRect.width, screensharingY + screensharingHeight, loudestWidth, loudestHeight);
-                    return [screensharingRect, cameraRect, loudestUserRect];
-                }
-
-                function sideScreenSharingLayout(count, size) {
-                    log('sideScreenSharingLayout START', count, _layoutManagerContext.currentRects.length, _layoutManagerContext.currentGenerator)
-                    var spaceBetween = 22;
-
-                    if (_layoutManagerContext.currentGenerator != 'sideScreenSharingLayout') {
-                        log('sideScreenSharingLayout reset currentRects')
-
-                        _layoutManagerContext.currentRects = [];
-                    }
-                    _layoutManagerContext.currentGenerator = 'sideScreenSharingLayout';
-
-                    let currentRectsNum = getCurrentLayoutRects().length;
-
-                    if (currentRectsNum == 0) {
-
-                        log('sideScreenSharingLayout if0')
-                        _layoutManagerContext.currentRects = build();
-                    } else {
-
-                        log('sideScreenSharingLayout if1.0', currentRectsNum)
-                        if (count > currentRectsNum) {
-                            log('sideScreenSharingLayout if1.2')
-
-                             _layoutManagerContext.basicGridRects = build();
-                            let numOfEls = _layoutManagerContext.basicGridRects.length - currentRectsNum;
-
-                            let last = _layoutManagerContext.basicGridRects.slice(Math.max(_layoutManagerContext.basicGridRects.length - numOfEls, 0))
-        
-                            log('tiledStreamingLayout 1 last', last)
-                            log('tiledStreamingLayout 1 before', _layoutManagerContext.currentRects.length, _layoutManagerContext.basicGridRects.length)
-
-                            _layoutManagerContext.currentRects = updateRealToBasicGrid(); 
-                            log('tiledStreamingLayout 1 after', _layoutManagerContext.currentRects.length, _layoutManagerContext.basicGridRects.length)
-
-                            _layoutManagerContext.currentRects = _layoutManagerContext.currentRects.concat(last);
-                            log('tiledStreamingLayout 1 after 2', _layoutManagerContext.currentRects.length, _layoutManagerContext.basicGridRects.length)
-
-                            log('tiledStreamingLayout 1 currentRects', _layoutManagerContext.currentRects)
-
-
-                            /* _layoutManagerContext.basicGridRects = build();
-                            let numOfEls = _layoutManagerContext.basicGridRects.length - currentRectsNum;
-                            let last = _layoutManagerContext.basicGridRects.slice(Math.max(_layoutManagerContext.basicGridRects.length - numOfEls, 0))
-
-                            let updatedRects = updateRealToBasicGrid();
-                            _layoutManagerContext.currentRects = updatedRects.concat(last); */
-
-                        } else if (count < currentRectsNum) {
-                            log('sideScreenSharingLayout if')
-                            _layoutManagerContext.basicGridRects = build();
-                            //_layoutManagerContext.currentRects = updateRealToBasicGrid();
-                            _layoutManagerContext.currentRects = _layoutManagerContext.basicGridRects;
-                        } else {
-                            log('sideScreenSharingLayout 3')
-
-                            _layoutManagerContext.basicGridRects = build();
-                            //_layoutManagerContext.currentRects = updateRealToBasicGrid();
-                            _layoutManagerContext.currentRects = _layoutManagerContext.basicGridRects;
-                        }
-                    }
-
-                    return _layoutManagerContext.currentRects;
-
-                    function build() {
-
-                        log('build')
-                        let innerContainerWidth = size.parentWidth - spaceBetween * 2;
-                        let innerContainerHeight = innerContainerWidth / 16 * 8;
-
-                        let sideWidth = size.parentWidth / 100 * (count == 5 ? 45 : 40);
-                        let sideSize = { parentWidth: sideWidth, parentHeight: innerContainerHeight + (spaceBetween * 2), x: size.x, y: size.y };
-                        let rects = [];
-                        if (count - 1 == 1) {
-                            rects = simpleGrid(count - 1, sideSize, 1, 1);
-                        } else if (count - 1 == 2) {
-                            rects = simpleGrid(count - 1, sideSize, 1, 2, true);
-                        } else if (count - 1 == 3) {
-                            rects = simpleGrid(count - 1, sideSize, 1, 3, true);
-                        } else if (count - 1 == 4) {
-                            rects = simpleGrid(count - 1, sideSize, 2, 2);
-                        } else if (count - 1 == 5) {
-                            rects = simpleGrid(count - 1, sideSize, 2, null, true);
-                        } else if (count - 1 >= 6 && count - 1 <= 9) {
-                            rects = simpleGrid(count - 1, sideSize, 2, null, true);
-                        } else if (count - 1 > 9 && count - 1 < 11) {
-                            rects = simpleGrid(count - 1, sideSize, 2, null, true);
-                        } else {
-                            rects = simpleGrid(count - 1, sideSize, 3, null, true);
-                        }
-                        log('build: rects 1', rects.length)
-
-                        log('innerContainerHeight', innerContainerHeight, size.parentHeight - (spaceBetween * 2))
-
-                        if (innerContainerHeight > size.parentHeight - (spaceBetween * 2)) {
-                            innerContainerHeight = size.parentHeight - (spaceBetween * 2);
-                        }
-
-                        if (count == 1) {
-                            var mainScreen = new DOMRect(size.x + spaceBetween, size.y + spaceBetween, innerContainerWidth, innerContainerHeight);
-                            rects.unshift(mainScreen);
-                        } else {
-                            var minX = Math.min.apply(Math, rects.map(function (rect) { return rect.x; }));
-                            var maxX = Math.max.apply(Math, rects.map(function (rect) { return rect.x + rect.width; }));
-                            log('maxX', rects, maxX)
-                            var mainScreen = new DOMRect(maxX + spaceBetween, size.y + spaceBetween, innerContainerWidth - (maxX - size.x), innerContainerHeight);
-                            rects.unshift(mainScreen);
-                        }
-                        log('build: rects 2', rects[0], rects[1])
-
-                        //return rects;
-                        return centralizeRectsVertically(rects);
-                    }
-                    
-                    function simpleGrid(count, size, perRow, rowsNum, asSquares) {
-                        log('simpleGrid START', count);
-                        //log('simpleGrid container size', size.parentWidth, size.parentHeight);
-                        var rects = [];
-                        var spaceBetween = 22;
-                        var rectHeight;
-                        var rectWidth = (size.parentWidth / perRow) - (spaceBetween * (perRow));
-
-                        //log('simpleGrid (rectWidth * perRow', rectWidth, perRow, size.parentWidth, ((rectWidth * perRow) / size.parentWidth) * 100);
-                        // if(((rectWidth * perRow) / size.parentWidth) * 100 > 24 ) rectWidth = size.parentWidth / 100 * 24;
-
-                        if (rowsNum == null) {
-                            //log('simpleGrid if1');
-
-                            let primaryRectHeight = size.parentHeight / Math.ceil(count / perRow)
-                            rowsNum = Math.floor(size.parentHeight / (primaryRectHeight));
-                            if (rowsNum == 0) rowsNum = 1;
-                            log('simpleGrid if1 primaryRectHeight', primaryRectHeight, rowsNum);
-                            rectHeight = (size.parentHeight - (spaceBetween * rowsNum) - spaceBetween) / rowsNum;
-                        } else {
-                            log('simpleGrid if2');
-                            rectHeight = (size.parentHeight - (spaceBetween * rowsNum) - spaceBetween) / rowsNum;
-                        }
-                        //log('simpleGrid rect size0', rectWidth, rectHeight);
-
-                        //log('simpleGrid (rectWidth * perRow', rectWidth, perRow, size.parentWidth, ((rectWidth * perRow) / size.parentWidth) * 100);
-                        let rectSize = Math.min(rectWidth, rectHeight);
-                        //if(((rectSize * perRow) / size.parentWidth) * 100 > 40 ) rectSize = (size.parentWidth / 100 * 40) / perRow;
-
-                        if (asSquares) {
-                            var newRectSize = getElementSizeKeepingRatio({
-                                width: 500,
-                                height: 500
-                            }, { width: rectSize, height: rectSize })
-
-                            rectWidth = newRectSize.width;
-                            rectHeight = newRectSize.height;
-                        }
-
-                        //log('simpleGrid rect size1', rectWidth, rectHeight);
-
-                        if (rowsNum == null) rowsNum = Math.floor(size.parentHeight / (rectHeight + spaceBetween));
-                        //log('simpleGrid 1', size.parentHeight, rectHeight, rectHeight + spaceBetween);
-
-                        var isNextNewLast = false;
-                        var rowItemCounter = 1;
-                        var i;
-                        for (i = 1; i <= count; i++) {
-                            //log('simpleGrid for', currentRow, rowsNum);
-
-                            var prevRect = rects[rects.length - 1] ? rects[rects.length - 1] : new DOMRect(size.x, size.y, 0, 0);
-                            var currentRow = isNextNewLast ? rowsNum : Math.ceil(i / perRow);
-                            var isNextNewRow = rowItemCounter == perRow;
-                            isNextNewLast = isNextNewLast == true ? true : isNextNewRow && currentRow + 1 == rowsNum;
-
-                            if (rowItemCounter == 1) {
-                                var y = (prevRect.y + prevRect.height) + spaceBetween;
-                                var x = size.x + spaceBetween;
-                            } else {
-                                var y = prevRect.y;
-                                var x = prevRect.x + prevRect.width + spaceBetween;
-                            }
-
-                            var rect = new DOMRect(x, y, rectWidth, rectHeight);
-
-                            rects.push(rect);
-
-                            if (rowItemCounter == perRow) {
-                                rowItemCounter = 1;
-                            } else rowItemCounter++;
-                        }
-
-
-                        //log('simpleGrid rects', rects);
-
-
-
-                        //return centralizeRects(rects);
-                        return rects;
-                    }
-
-                    function getRectsRows(rects) {
-                        var rows = {};
-                        var i, count = rects.length;
-                        for (i = 0; i < count; i++) {
-                            var rect = rects[i];
-
-                            if (rows[rect.top] == null) rows[rect.top] = [];
-
-                            rows[rect.top].push({ indx: i, top: rect.top, rect: rect, side: 'none' });
-
-                        }
-
-                        var rowsArray = [];
-                        for (var property in rows) {
-                            if (rows.hasOwnProperty(property)) {
-                                rowsArray.push(rows[property]);
-                            }
-                        }
-
-                        return rowsArray;
-                    }
-
-                    function centralizeRects(rects) {
-
-                        var centerX = size.parentWidth / 2;
-                        var centerY = size.parentHeight / 2;
-
-                        var minY = Math.min.apply(Math, rects.map(function (r) { return r.y; }));
-                        var maxY = Math.max.apply(Math, rects.map(function (r) { return r.y + r.height; }));
-
-                        var sortedRows = getRectsRows(rects);
-                        log('centralizeRects sortedRows', sortedRows)
-
-                        var alignedRects = []
-                        for (let r in sortedRows) {
-                            let row = sortedRows[r].map(function (r) { return r.rect; });
-                            var rowMinX = Math.min.apply(Math, row.map(function (r) { return r.x; }));
-                            var rowMaxX = Math.max.apply(Math, row.map(function (r) { return r.x + r.width; }));
-                            var rowTotalWidth = rowMaxX - rowMinX;
-                            log('centralizeRects rowTotalWidth', rowMinX, rowMaxX, rowTotalWidth)
-                            log('centralizeRects centerX', centerX)
-                            var newXPosition = centerX - (rowTotalWidth / 2);
-                            log('centralizeRects newXPosition', newXPosition)
-
-                            var moveAllRectsOn = newXPosition - rowMinX;
-
-                            for (let s = 0; s < row.length; s++) {
-                                alignedRects.push(new DOMRect(row[s].left + moveAllRectsOn, row[s].top, row[s].width, row[s].height));
-                            }
-                        }
-
-                        var totalHeight = maxY - minY;
-
-                        var newTopPosition = centerY - (totalHeight / 2);
-                        var moveAllRectsOn = newTopPosition - minY;
-                        for (let s = 0; s < alignedRects.length; s++) {
-                            alignedRects[s] = new DOMRect(alignedRects[s].left, alignedRects[s].top + moveAllRectsOn, alignedRects[s].width, alignedRects[s].height);
-                        }
-
-                        return alignedRects;
-                    }
-
-                    function centralizeRectsVertically(rects) {
-
-                        var centerY = size.parentHeight / 2;
-
-                        var minY = Math.min.apply(Math, rects.map(function (r) { return r.y; }));
-                        var maxY = Math.max.apply(Math, rects.map(function (r) { return r.y + r.height; }));
-
-                        var sortedRows = getRectsRows(rects);
-                        log('centralizeRects sortedRows', sortedRows)
-
-                        var totalHeight = maxY - minY;
-
-                        var newTopPosition = size.y + (centerY - (totalHeight / 2));
-                        var moveAllRectsOn = newTopPosition - minY;
-                        for (let s = 0; s < rects.length; s++) {
-                            rects[s] = new DOMRect(rects[s].left, rects[s].top + moveAllRectsOn, rects[s].width, rects[s].height);
-                        }
-
-                        return rects;
-                    }
-
-                    function getElementSizeKeepingRatio(initSize, baseSize) {
-                        log('getElementSizeKeepingRatio', baseSize.width, initSize.width, baseSize.height, initSize.height)
-                        var ratio = Math.min(baseSize.width / initSize.width, baseSize.height / initSize.height);
-
-                        return { width: Math.floor(initSize.width * ratio), height: Math.floor(initSize.height * ratio) };
-                    }
-                }
-
-                return layouts[layoutName](new DOMRect(0, 0, _size.width, _size.height), numberOfRects);
-            }
-
-        }
-        
 
         function stop() {
             log('videoComposer: stop')
@@ -4381,7 +3322,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             displayName: displayName,
             hideName: hideName,
             displayBorder: displayBorder,
-            hideBorder: hideBorder
+            hideBorder: hideBorder,
+            moveit: moveit
         }
     }());
 
@@ -5077,6 +4019,53 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
     }());
 
+    async function addSceneItem(newSource, options = {}) {
+        let scene = options.scene || _activeScene;
+        
+        let relatedSource;
+        if (newSource.sourceType == 'webrtcGroup' || newSource.sourceType == 'image' || newSource.sourceType == 'video' || newSource.sourceType == 'videoInput') {
+            relatedSource = await videoComposer.addSource(newSource);
+        } else if (newSource.sourceType == 'audio' || newSource.sourceType == 'audioInput') {
+            relatedSource = await audioComposer.addSource(newSource);
+        }
+
+        let sceneItem;
+        if (newSource.sourceType == 'image') {
+            sceneItem = await addImage();
+        } else if (newSource.sourceType == 'video') {
+            sceneItem = await addVideo();
+        } else if (newSource.sourceType == 'videoInput') {
+            sceneItem = await addVideoInput();
+        } else if (newSource.sourceType == 'webrtcGroup') {
+            sceneItem = await addGroup();
+        } else if (newSource.sourceType == 'audioInput' || newSource.sourceType == 'audio') {
+            sceneItem = await addAudioOrAudioInput();
+            sceneItem.scene.eventDispatcher.dispatch('audioSourceAdded', { source: newSource });
+        }
+
+        return sceneItem;
+
+        function addGroup() {
+            return new Promise(async function (resolve, reject) {
+                log('addSource: add webrtcGroup')
+                var webrtcGroupItem = new GroupSceneItem(relatedSource, scene.id, tool)
+                webrtcGroupItem.scene = scene;
+                webrtcGroupItem.source = relatedSource;
+                webrtcGroupItem.groupType = 'webrtc';
+                webrtcGroupItem.layoutManager = new LayoutManager(webrtcGroupItem);
+                
+                scene.sceneItems.splice(0, 0, webrtcGroupItem);
+                scene.eventDispatcher.dispatch('sourceAdded', webrtcGroupItem);
+                videoComposer.updateWebRTCLayout(webrtcGroupItem);
+                resolve(webrtcGroupItem);
+            });
+        }
+    }
+
+    function getSources() {
+        return _sources;
+    }
+
     function addDataListener(callbackFunction) {
         _dataListeners.push(callbackFunction);
     }
@@ -5295,78 +4284,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         URL.revokeObjectURL(hyperlink.href);
     }
 
-    function generateId() {
-        return Date.now().toString(36) + Math.random().toString(36).replace(/\./g, "");
-    }
-
     function randomIntFromInterval(min, max) { // min and max included 
         return Math.floor(Math.random() * (max - min + 1) + min);
-    }
-
-    function EventSystem() {
-
-        var events = {};
-
-        var CustomEvent = function (eventName) {
-
-            this.eventName = eventName;
-            this.callbacks = [];
-
-            this.registerCallback = function (callback) {
-                this.callbacks.push(callback);
-            }
-
-            this.unregisterCallback = function (callback) {
-                const index = this.callbacks.indexOf(callback);
-                if (index > -1) {
-                    this.callbacks.splice(index, 1);
-                }
-            }
-
-            this.fire = function (data) {
-                const callbacks = this.callbacks.slice(0);
-                callbacks.forEach((callback) => {
-                    callback(data);
-                });
-            }
-        }
-
-        var dispatch = function (eventName, data) {
-            const event = events[eventName];
-            if (event) {
-                event.fire(data);
-            }
-        }
-
-        var on = function (eventName, callback) {
-            let event = events[eventName];
-            if (!event) {
-                event = new CustomEvent(eventName);
-                events[eventName] = event;
-            }
-            event.registerCallback(callback);
-        }
-
-        var off = function (eventName, callback) {
-            const event = events[eventName];
-            if (event && event.callbacks.indexOf(callback) > -1) {
-                event.unregisterCallback(callback);
-                if (event.callbacks.length === 0) {
-                    delete events[eventName];
-                }
-            }
-        }
-
-        var destroy = function () {
-            events = {};
-        }
-
-        return {
-            dispatch: dispatch,
-            on: on,
-            off: off,
-            destroy: destroy
-        }
     }
 
     return {
@@ -5404,12 +4323,1913 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         videoTrackIsMuted: function () {
             return _videoTrackIsMuted;
         },
-        createScene: createScene,
         removeScene: removeScene,
         moveSceneUp: moveSceneUp,
         moveSceneDown: moveSceneDown,
         getScenes: getScenes,
         selectScene: selectScene,
-        getActiveScene: getActiveScene
+        getActiveScene: getActiveScene,
+        addSceneItem: addSceneItem,
+        getSources: getSources
     }
+}
+
+
+
+function GroupSceneItem(sourceInstance, sceneId, tool) {
+    const thisInstance = this;
+    this.source = sourceInstance;
+    this.items = new Map();
+    this.sceneId = sceneId;
+    this.layoutName = null;
+    this.layoutManager = null;
+    this._currentLayout = null;
+    this.prevLayout = null;
+    this.currentLayoutMode = null;
+    this.loudestMode = null;
+    this.pendingLayoutUpdate = null;
+    this.childItems = [];
+    this.layoutUpdateQueue = [];
+    this.activePresenterSources = [];
+    this.size = { width: 1920, height: 1080 };
+    this.rect = {
+        _width: 1920,
+        _height: 1080,
+        _x: 0,
+        _y: 0,
+        updateTimeout: null,
+        updateGroupLayout: function () {
+            if (this.updateTimeout != null) {
+                clearTimeout(this.updateTimeout);
+                this.updateTimeout = null;
+            }
+            this.updateTimeout = setTimeout(function () {
+                tool.canvasComposer.videoComposer.updateWebRTCLayout(thisInstance);
+            }, 100)
+        },
+        set x(value) {
+            this._x = value;
+            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            this.updateGroupLayout();
+        },
+        set y(value) {
+            this._y = value;
+            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            this.updateGroupLayout();
+        },
+        set width(value) {
+            this._width = value;
+            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            this.updateGroupLayout();
+        },
+        set height(value) {
+            this._height = value;
+            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            this.updateGroupLayout();
+        },
+        get x() { return this._x; },
+        get y() { return this._y; },
+        get width() { return this._width; },
+        get height() { return this._height; }
+    };
+    this.params = {
+        tiledLayoutMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutMargins ? getOptions().liveStreaming.tiledLayoutMargins : 0,
+        tiledLayoutInnerMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutInnerMargins ? getOptions().liveStreaming.tiledLayoutInnerMargins : 0,
+        tiledLayoutOuterHorizontalMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutOuterHorizontalMargins ? getOptions().liveStreaming.tiledLayoutOuterHorizontalMargins : 0,
+        tiledLayoutOuterVerticalMargins: getOptions().liveStreaming && getOptions().liveStreaming.tiledLayoutOuterVerticalMargins ? getOptions().liveStreaming.tiledLayoutOuterVerticalMargins : 0,
+        audioLayoutBgColor: getOptions().liveStreaming && getOptions().liveStreaming.audioLayoutBgColor ? getOptions().liveStreaming.audioLayoutBgColor : "rgba(255, 255, 255, 0)",
+        defaultLayout: getOptions().liveStreaming && getOptions().liveStreaming.defaultLayout ? getOptions().liveStreaming.defaultLayout : 'tiledStreamingLayout',
+    };
+
+    function getOptions() {
+        return tool.webrtcSignalingLib && tool.webrtcSignalingLib.getOptions()
+    } 
+}
+
+Object.defineProperties(GroupSceneItem.prototype, {
+    'currentLayout': {
+        'set': function (val) {
+            if (this.prevLayout != this._currentLayout) {
+                this.prevLayout = this._currentLayout;
+            }
+            this._currentLayout = val;
+        },
+        'get': function () {
+            return this._currentLayout;
+        }
+    }
+});
+
+function GroupSource(tool) {
+    let groupInstance = this;
+    this.groupType = null;
+    this.sourceType = 'group';
+    this.layoutName = null;
+    this.scene = null;
+    this.layoutManager = null;
+    this._currentLayout = null;
+    this.prevLayout = null;
+    this.pendingLayoutUpdate = null;
+    this.sources = [];
+    this.removedWebrtcSources = [];
+    this.layoutUpdateQueue = [];
+    this.activePresenterSources = [];
+    this.addChildSource = function (sourceInstance) {
+
+        for (let i = groupInstance.removedWebrtcSources.length - 1; i >= 0; i--) {
+            let source = groupInstance.removedWebrtcSources[i];
+            if (source.track == sourceInstance.track) {
+                sourceInstance.isNewSourceOnCanvas = false;
+            }
+        }
+        if (groupInstance.groupType == 'webrtc') {
+            groupInstance.sources.push(sourceInstance);
+        } else {
+            groupInstance.sources.splice(0, 0, sourceInstance)
+        }
+        _activeScene.eventDispatcher.dispatch('sourceAdded', sourceInstance);
+    };
+    this.getChildSources = function (type, active) {
+        if (groupInstance.groupType == 'webrtc') {
+            if (active == null) {
+                return [...groupInstance.sources];
+
+            }
+            return groupInstance.sources.filter(function (source) {
+                return source.sourceType == type && source.active === true;
+            });
+        }
+    }
+
+    this.eventDispatcher = new EventSystem();
+}
+GroupSource.prototype = new Source();
+
+Object.defineProperties(GroupSource.prototype, {
+    'currentLayout': {
+        'set': function (val) {
+            if (this.prevLayout != this._currentLayout) {
+                this.prevLayout = this._currentLayout;
+            }
+            this._currentLayout = val;
+        },
+        'get': function () {
+            return this._currentLayout;
+        }
+    }
+});
+
+function Source() {
+    this._id = null;
+    this.active = true;
+    this._name = null;
+    this.rect = null;
+    this.parentGroup = null;
+    this._color = null;
+    this.on = function (event, callback) {
+        if (this.eventDispatcher != null) this.eventDispatcher.on(event, callback)
+    };
+    this.params = {};
+}
+
+Object.defineProperties(Source.prototype, {
+    'name': {
+        'set': function (val) {
+            this._name = val;
+            if (this.eventDispatcher != null) this.eventDispatcher.dispatch('nameChanged', val)
+        },
+        'get': function () {
+            return this._name;
+        }
+    },
+    'caption': {
+        'set': function (val) {
+            this._caption = val;
+            if (this.eventDispatcher != null) this.eventDispatcher.dispatch('captionChanged', val)
+        },
+        'get': function () {
+            return this._caption;
+        }
+    },
+    'color': {
+        'get': function () {
+            if (this._color != null) return this._color;
+            var letters = '0123456789ABCDEF';
+            var color = '#';
+            for (let i = 0; i < 6; i++) {
+                color += letters[Math.floor(Math.random() * 16)];
+            }
+            this._color = color;
+            return color;
+        }
+    },
+    'rect': {
+        'set': function (value) {
+            this._rect = value;
+            if (this.eventDispatcher != null) this.eventDispatcher.dispatch('rectChanged')
+        },
+        'get': function () {
+            return this._rect;
+        }
+    },
+    'id': {
+        'set': function (value) {
+            this._id = value;
+        },
+        'get': function () {
+            if (this._id == null) {
+                this._id = generateId();
+            }
+            return this._id;
+        }
+    }
+});
+
+function SceneItem(source) {
+    this.id = generateId();
+    this.key = null;
+    this.source = source;
+    this.active = true;
+    this.rect = null;
+    this.parentGroup = null;
+    this._color = null;
+    this.on = function (event, callback) {
+        if (this.eventDispatcher != null) this.eventDispatcher.on(event, callback)
+    };
+
+    this.state = 'active';      // 'active' | 'exiting'
+    this.anim = null;
+    this.z = 0;                 // target z (higher = drawn on top); see currentZ() for the z used this frame
+    this.replacedBy = null;     // exiting item held (opaque) under the item that replaces it, until that one has faded in
+    // presentation state: what is actually drawn this frame (this.rect is the model/target rect)
+    this.visual = { rect: null, opacity: 1 };
+    this.transitionRect = null; // set per frame by the render loop while a scene transition moves this item
+
+    /**
+     * Appear: fade in at rect (or move from opts.fromRect to rect while fading in).
+     * @param {object} [opts] { z, fromRect }
+     */
+    this.enter = function(rect, duration, opts = {}) {
+        const from = opts.fromRect || rect;
+        this.rect = rect;
+        this.state = 'active';
+        this.replacedBy = null;
+        if (opts.z != null) this.z = opts.z;
+        this.visual = { rect: copyRect(from), opacity: 0 };
+        if (!duration) { this.visual = { rect: copyRect(rect), opacity: 1 }; this.anim = null; return; }
+        this.anim = {
+            from: copyRect(from), to: copyRect(rect), fromOpacity: 0, toOpacity: 1,
+            zFrom: null, moving: !rectsEqual(from, rect),
+            t0: performance.now(), duration, ease: easeInOutCubic, p: 0
+        };
+    }
+
+    /**
+     * Move/resize from what is on screen now to rect; also cancels an exit/fade-out.
+     * @param {object} [opts] { z, ease }
+     */
+    this.animateTo = function(rect, duration, opts = {}) {
+        const ease = opts.ease || easeInOutCubic;
+        const zFrom = this.baseZ();                // z shown right now (before the new target z is applied)
+        this.rect = rect;
+        this.state = 'active';
+        this.replacedBy = null;
+        if (opts.z != null) this.z = opts.z;
+        const from = this.visual.rect ?? rect;     // never drawn yet: start in place
+        if (!duration) { this.visual = { rect: copyRect(rect), opacity: 1 }; this.anim = null; return; }
+        this.anim = {
+            from: copyRect(from), to: copyRect(rect), fromOpacity: this.visual.opacity, toOpacity: 1,
+            zFrom: zFrom !== this.z ? zFrom : null, // depth change (role change) switches at p = 0.5
+            moving: !rectsEqual(from, rect),
+            t0: performance.now(), duration, ease, p: 0
+        };
+    };
+
+    // Disappear: fade out in place, at the z it already has.
+    this.exit = function(duration) {
+        this.state = 'exiting';
+        this.replacedBy = null;
+        const from = this.visual.rect ?? this.rect;
+        this.anim = {
+            from: copyRect(from), to: copyRect(from), fromOpacity: this.visual.opacity, toOpacity: 0,
+            zFrom: null, moving: false,
+            t0: performance.now(), duration: duration || 1, ease: easeInOutCubic, p: 0
+        };
+    }
+
+    /**
+     * Disappear by being covered: stay at the current opacity (no fade, so no see-through dip),
+     * follow the replacement to its rect, and draw just under it. Removed once newItem has faded in.
+     */
+    this.replaceWith = function(newItem, rect, duration) {
+        this.state = 'exiting';
+        this.replacedBy = newItem;
+        const from = this.visual.rect ?? this.rect;
+        const opacity = this.visual.opacity;
+        this.anim = {
+            from: copyRect(from), to: copyRect(rect), fromOpacity: opacity, toOpacity: opacity,
+            zFrom: null, moving: !rectsEqual(from, rect),
+            t0: performance.now(), duration: duration || 1, ease: easeInOutCubic, p: 0
+        };
+    }
+
+    // true when an exiting item can be removed from the group
+    this.isFinished = function() {
+        if (this.state !== 'exiting' || this.anim) return false;
+        const r = this.replacedBy;
+        return !r || r.state !== 'active' || !r.anim || r.visual.opacity >= 1;
+    }
+
+    // z without the "moving" boost: old z during the first half of a depth change, then the target z
+    this.baseZ = function() {
+        const a = this.anim;
+        return (a && a.zFrom != null && a.p < 0.5) ? a.zFrom : this.z;
+    }
+
+    // z used for drawing order this frame
+    this.currentZ = function() {
+        if (this.state === 'exiting' && this.replacedBy) return this.replacedBy.currentZ() - 0.5;
+        let z = this.baseZ();
+        if (this.anim && this.anim.moving) z += Z_MOVING_BOOST;   // moving items pass over still ones
+        return z;
+    }
+
+    this.tick = function(now) {                                  // called from the render loop, not from timers
+        if (!this.anim) return;
+        const a = this.anim;
+        const p = Math.min(1, Math.max(0, (now - a.t0) / a.duration)), e = a.ease(p);
+        a.p = p;
+        this.visual.rect = lerpRect(a.from, a.to, e);
+        this.visual.opacity = a.fromOpacity + (a.toOpacity - a.fromOpacity) * e;
+        if (p >= 1) this.anim = null;
+    }
+
+    this.params = {
+        captionBgColor: '#26A553',
+        captionFontColor: '#FFFFFF',
+        displayVideo: 'cover',
+        flip: source.participant.isLocal ? true : false
+    };
+}
+
+Object.defineProperties(SceneItem.prototype, {
+    // rect to draw this frame: animated (visual) rect while it exists, otherwise the model rect
+    'drawRect': {
+        'get': function () {
+            return this.transitionRect || (this.visual && this.visual.rect) || this.rect;
+        }
+    },
+    'caption': {
+        'set': function (val) {
+            this._caption = val;
+            if (this.eventDispatcher != null) this.eventDispatcher.dispatch('captionChanged', val)
+        },
+        'get': function () {
+            return this._caption;
+        }
+    },
+    'color': {
+        'get': function () {
+            if (this._color != null) return this._color;
+            var letters = '0123456789ABCDEF';
+            var color = '#';
+            for (let i = 0; i < 6; i++) {
+                color += letters[Math.floor(Math.random() * 16)];
+            }
+            this._color = color;
+            return color;
+        }
+    },
+    'rect': {
+        'set': function (value) {
+            this._rect = value;
+            if (this.eventDispatcher != null) this.eventDispatcher.dispatch('rectChanged')
+        },
+        'get': function () {
+            return this._rect;
+        }
+    }
+});
+
+
+function TweenItem(source) {
+    this._id = generateId();
+    this.source = source;
+    this.fromItem = null;
+    this.toItem = null;
+    this.active = true;
+    this.rect = null;
+    this.parentGroup = null;
+    this.startTime = null;
+    this.on = function (event, callback) {
+        if (this.eventDispatcher != null) this.eventDispatcher.on(event, callback)
+    };
+    this.duration = 500;
+    this.ease = easeInOutCubic;
+    this.currrentRect = function () {
+        const progress = Math.min(1, Math.max(0, (performance.now() - this.startTime) / this.duration));
+        // Both ends must ignore SceneItem.transitionRect (the render loop sets it to this tween's own output,
+        // so reading drawRect here would feed the previous frame back in as the target and the item never moves).
+        const from = this.fromRect || presentationRect(this.fromItem);
+        const to = presentationRect(this.toItem);   // read every frame: follows the target item's own animation
+        return lerpRect(from, to, this.ease(progress));
+    }
+}
+
+function ImageSource() {
+    var imageInstance = this;
+    this.imageInstance = null;
+    this.link = null;
+    this.sourceType = 'image';
+    this.rect = {
+        _width: null,
+        _height: null,
+        _x: null,
+        _y: null,
+        set x(value) {
+            this._x = value;
+            if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+        },
+        set y(value) {
+            this._y = value;
+            if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+        },
+        set width(value) {
+            this._width = value;
+            if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+        },
+        set height(value) {
+            this._height = value;
+            if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+        },
+        get x() { return this._x; },
+        get y() { return this._y; }
+    };
+    this.updateRect = function (width, height, x, y) {
+        this.rect._width = width;
+        this.rect._height = height;
+        this.rect._x = x;
+        this.rect._y = y;
+    };
+
+    this.eventDispatcher = new EventSystem();
+
+    Object.defineProperties(this.rect, {
+        'x': {
+            'set': function (value) {
+                this._x = value;
+                if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        },
+        'y': {
+            'set': function (value) {
+                this._y = value;
+                if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        },
+        'width': {
+            'set': function (value) {
+                this._width = value;
+                if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        },
+        'height': {
+            'set': function (value) {
+                this._height = value;
+                if (imageInstance.eventDispatcher != null) imageInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        }
+    });
+}
+
+ImageSource.prototype = new Source();
+
+function VideoSource() {
+    var videoInstance = this;
+    this.videoInstance = null;
+    this.link = null;
+    this.sourceType = 'video';
+    this.audioSourceNode = null;
+    this.rect = {
+        _width: null,
+        _height: null,
+        _x: null,
+        _y: null,
+        set x(value) {
+            this._x = value;
+            if (videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
+        },
+        set y(value) {
+            this._y = value;
+            if (videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
+        },
+        get x() { return this._x; },
+        get y() { return this._y; }
+    };
+    this.updateRect = function (width, height, x, y) {
+        this.rect._width = width;
+        this.rect._height = height;
+        this.rect._x = x;
+        this.rect._y = y;
+    };
+
+    this.setVolume = function (value) {
+        if (!this.gainNode) return;
+        this.gainNode.gain.value = value;
+        if (this.eventDispatcher != null) this.eventDispatcher.dispatch('volumeChanged', value);
+    };
+
+    this.eventDispatcher = new EventSystem();
+
+    Object.defineProperties(this.rect, {
+        'x': {
+            'set': function (value) {
+                this._x = value;
+                if (videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        },
+        'y': {
+            'set': function (value) {
+                this._y = value;
+                if (videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        },
+        'width': {
+            'set': function (value) {
+                this._width = value;
+                if (videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        },
+        'height': {
+            'set': function (value) {
+                this._height = value;
+                if (videoInstance.eventDispatcher != null) videoInstance.eventDispatcher.dispatch('rectChanged')
+            }
+        }
+    });
+}
+VideoSource.prototype = new Source();
+
+function VideoInputSource() {
+    var instance = this;
+    this.mediaStream = null;
+    this.videoInstance = null;
+    this.sourceType = 'videoInput';
+    this.audioSourceNode = null;
+    this.rect = {
+        _width: null,
+        _height: null,
+        _x: null,
+        _y: null,
+        set x(value) {
+            this._x = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        set y(value) {
+            this._y = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        set width(value) {
+            this._width = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        set height(value) {
+            this._height = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        get x() { return this._x; },
+        get y() { return this._y; }
+    };
+    // original size of video
+    this.originalSize = {};
+    this.frameRate = null;
+    this.isScreensharing = false;
+
+    this.update = function (e) {
+        log('VideoInputSource update', e);
+
+        if (instance.mediaStream != null && e.stream && e.stream != instance.mediaStream) {
+            let tracks = instance.mediaStream.getTracks();
+            for (let t in tracks) {
+                tracks[t].stop();
+            }
+
+            instance.mediaStream = e.stream;
+        }
+        if (e.originalSize != null) {
+            instance.originalSize = e.originalSize;
+        }
+        if (e.frameRate != null) {
+            instance.frameRate = e.frameRate;
+        }
+        instance.name = e.name;
+    }
+
+    this.eventDispatcher = new EventSystem();
+
+}
+VideoInputSource.prototype = new Source();
+
+function ReactionsSource(options, tool) {
+    var instance = this;
+    this.sourceType = 'reactions';
+    this.reactionsImages = {};
+    this.particles = [];
+    this.queue = [];
+    this.animationIsActive = false;
+    this.imagesLoaded = false;
+    this.rect = {
+        _width: null,
+        _height: null,
+        _x: null,
+        _y: null,
+        set x(value) {
+            this._x = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        set y(value) {
+            this._y = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        set width(value) {
+            this._width = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        set height(value) {
+            this._height = value;
+            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
+        },
+        get x() { return this._x; },
+        get y() { return this._y; }
+    };
+    this.addReaction = function (type) {
+        if (instance.particles.length < 10) {
+            instance.particles.push(new Particle(instance.canvas.width / 2, instance.canvas.height, type));
+        } else {
+            instance.queue.push(new Particle(instance.canvas.width / 2, instance.canvas.height, type));
+        }
+
+        if (!instance.animationIsActive) {
+            if (instance.imagesLoaded) {
+                instance.animationInterval = Q.Media.runWithSpecificFrameRate(animate, _fps);
+            }
+
+            function waitOnImagesLoad() {
+                instance.animationInterval = Q.Media.runWithSpecificFrameRate(animate, _fps);
+                instance.eventDispatcher.off('imagesLoaded', waitOnImagesLoad);
+            }
+
+            instance.eventDispatcher.on('imagesLoaded', waitOnImagesLoad);
+        }
+    };
+    this.eventDispatcher = new EventSystem();
+
+    createReactionsCanvas();
+
+    function createReactionsCanvas() {
+        instance.canvas = document.createElement("CANVAS");
+        instance.canvas.width = options.width;
+        instance.canvas.height = options.height;
+        instance.eventDispatcher.on('rectChanged', function () {
+            instance.canvas.width = instance.rect._width;
+            instance.canvas.height = instance.rect._height;
+        });
+
+        instance.ctx = instance.canvas.getContext('2d');
+
+        let emoji = Object.keys(tool.icons.reactions);
+
+        let imgsLoaded = 0;
+        for (let i in emoji) {
+            let emojiIcon = emoji[i];
+            // Step 4: Create a new image element
+            let img = new Image();
+            img.className = 'Q_no_lazyload';
+
+            // Step 5: Once the image is loaded, draw it on the canvas
+            img.onload = function () {
+                instance.reactionsImages[emojiIcon] = img;
+                imgsLoaded++;
+                if (imgsLoaded == emoji.length) {
+                    instance.imagesLoaded = true;
+                    instance.eventDispatcher.dispatch('imagesLoaded');
+                }
+            };
+
+            // Set the source of the image to the SVG data URL
+            img.src = Q.url(tool.icons.reactions[emojiIcon]);
+        }
+
+
+
+    }
+
+    function createParticles(num) {
+        for (var i = 0; i < num; i++) {
+            instance.particles.push(new Particle(instance.canvas.width / 2, instance.canvas.height));
+        }
+    }
+
+    // Animation loop
+    function animate() {
+        instance.animationIsActive = true;
+        instance.ctx.clearRect(0, 0, instance.ctx.canvas.width, instance.ctx.canvas.height);
+
+        for (let i = instance.particles.length - 1; i >= 0; i--) {
+            let particle = instance.particles[i];
+            particle.update();
+            particle.draw();
+
+            // Remove particle if it's faded out
+            if (particle.alpha <= 0) {
+                instance.particles.splice(i, 1);
+                if (instance.particles.length < 50 && instance.queue.length != 0) {
+                    let fromQueue = instance.queue.splice(0, 1)[0];
+                    instance.particles.push(fromQueue);
+                }
+            }
+        }
+
+        // Repeat the animation until all particles are gone
+        if (instance.particles.length <= 0) {
+            instance.animationIsActive = false;
+            Q.Media.stopRunWithSpecificFrameRate(instance.animationInterval);
+        }
+    }
+
+    // Particle constructor function
+    function Particle(x, y, type) {
+        this.type = type;
+        this.x = x;
+        this.y = y;
+        this.size = 70;  // Adjust as needed
+        this.speedY = 3.5;
+        this.startX = randomIntFromInterval(0, instance.canvas.width - this.size);  // Store the starting x position
+        this.startY = y;  // Store the starting y position
+        this.alpha = 1.0;  // Start fully opaque
+        this.amplitude = 20; // Amplitude of the zigzag
+        this.frequency = 0.05; // Frequency of the zigzag
+
+        this.img = instance.reactionsImages[this.type];  // emoji img
+        this.randomise(true);
+    }
+
+    Particle.prototype.update = function () {
+        this.x = this.x - this.movementX;
+        this.y = this.y - this.movementY;
+
+
+        //this.y -= this.speedY;  // Move up
+
+        // Calculate the zigzag movement
+        //this.x = this.startX + Math.sin(this.y * this.frequency) * this.amplitude;
+
+        // Update alpha based on the vertical position
+        var distanceTraveled = this.startY - this.y;
+        var totalDistance = instance.canvas.height;
+        this.alpha = 1 - (distanceTraveled / totalDistance);
+        if (this.alpha < 0) this.alpha = 0;
+
+        // Ensure the particle stays within the canvas width
+        if (this.x < 0 && instance.rect.x != 0) {
+            this.x = 0;
+        } else if (this.x > instance.canvas.width - this.size && instance.rect.x + instance.rect._width < _size.width) {
+            this.x = instance.canvas.width - this.size;
+        }
+    };
+    Particle.prototype.randomise = function (init) {
+        this.movementX = this.generateDecimalBetween(-0.4, 0.4);
+        this.movementY = this.generateDecimalBetween(2, 3.5);
+        this.x = this.generateDecimalBetween(0, instance.canvas.width);
+        this.y = init ? instance.canvas.height : this.generateDecimalBetween(0, instance.canvas.height);
+    };
+    Particle.prototype.generateDecimalBetween = function (min, max) {
+        return (Math.random() * (min - max) + max).toFixed(2);
+    };
+
+    Particle.prototype.draw = function () {
+        instance.ctx.globalAlpha = this.alpha;
+        instance.ctx.drawImage(this.img, this.x, this.y, this.size, this.size);
+    };
+
+}
+ReactionsSource.prototype = new Source();
+
+function RectObjectSource(rect) {
+    this.sourceType = 'webrtcrect';
+    this.widthFrom = rect.widthFrom;
+    this.widthTo = rect.widthTo;
+    this.heightFrom = rect.heightFrom;
+    this.heightTo = rect.heightTo;
+    this.frame = rect.frame;
+    this.frames = rect.frames;
+    this.xFrom = rect.xFrom;
+    this.xTo = rect.xTo;
+    this.yFrom = rect.yFrom;
+    this.yTo = rect.yTo;
+    this.fill = rect.fill;
+    this.baseSource = rect.baseSource;
+    this.eventDispatcher = new EventSystem();
+
+}
+RectObjectSource.prototype = new Source();
+
+function StrokeRectObjectSource(rect) {
+    this.sourceType = 'strokerect';
+    this.widthFrom = rect.widthFrom;
+    this.widthTo = rect.widthTo;
+    this.heightFrom = rect.heightFrom;
+    this.heightTo = rect.heightTo;
+    this.frame = rect.frame;
+    this.frames = rect.frames;
+    this.xFrom = rect.xFrom;
+    this.xTo = rect.xTo;
+    this.yFrom = rect.yFrom;
+    this.yTo = rect.yTo;
+    this.strokeStyle = rect.strokeStyle;
+    this.lineWidth = rect.lineWidth;
+    this.baseSource = rect.baseSource;
+    this.eventDispatcher = new EventSystem();
+
+}
+StrokeRectObjectSource.prototype = new Source();
+
+function TextObjectSource(text) {
+    this.sourceType = 'webrtctext';
+    this.text = text.text;
+    this.font = text.font;
+    this.fillStyle = text.fillStyle;
+    this.textHeight = text.textHeight;
+    this.latestSize = text.latestSize;
+    this.frame = text.frame;
+    this.frames = text.frames;
+    this.xFrom = text.xFrom;
+    this.xTo = text.xTo;
+    this.yFrom = text.yFrom;
+    this.yTo = text.yTo;
+    this.fill = text.fill;
+    this.baseSource = text.baseSource;
+    this.eventDispatcher = new EventSystem();
+
+}
+TextObjectSource.prototype = new Source();
+
+function WebRTCStreamSource(participant) {
+    let thisInstance = this;
+    this.kind = null;
+    this.participant = participant;
+    this.name = participant.username ? participant.username.toLowerCase() : '';
+    this.avatar = participant.avatar ? participant.avatar.image : null;
+    this.track = null;
+    this.mediaStream = null;
+    this.audioSourceNode = null;
+    this.htmlVideoEl = null;
+    this.screenSharing = false;
+    this.sourceType = 'webrtc';
+    this.caption = participant.greeting ? participant.greeting : '';
+    this.isNewSourceOnCanvas = true;
+    this.eventDispatcher = new EventSystem();
+    this.params = {
+        captionBgColor: '#26A553',
+        captionFontColor: '#FFFFFF',
+        displayVideo: 'cover',
+        flip: participant.isLocal ? true : false
+    };
+
+    //sources are dropped from the layout in many places, so the listener removes itself
+    //when it fires for a source that is no longer in its group
+    let onParticipantInfoUpdated = function () {
+        if (thisInstance.parentGroup && thisInstance.parentGroup.sources.indexOf(thisInstance) == -1) {
+            participant.eventDispatcher.off('participantInfoUpdated', onParticipantInfoUpdated);
+            return;
+        }
+        thisInstance.avatar = participant.avatar.image;
+        if (!thisInstance.nameEditedByUser) thisInstance.name = participant.username ? participant.username.toLowerCase() : '';
+        if (!thisInstance.captionEditedByUser) thisInstance.caption = participant.greeting ? participant.greeting : '';
+    };
+    participant.eventDispatcher.on('participantInfoUpdated', onParticipantInfoUpdated);
+}
+WebRTCStreamSource.prototype = new Source();
+
+function WebRTCUser(participant) {
+    this.id = participant.sid;
+    this.participant = participant;
+    this.sources = {
+        camera: null,
+        audio: null,
+        screen: null
+    };
+}
+
+
+function LayoutManager(webrtcGroupSource) {
+    var _layoutManagerContext = this;
+    var _webrtcGroupSource = webrtcGroupSource;
+    this.currentRects = [];
+    this.basicGridRects = [];
+    this.currentGenerator = null;
+
+    var _size = {width:1920, height: 1080};
+
+    this.layoutGenerator = function (layoutName, numberOfRects) {
+        //log('layoutGenerator', layoutName, _webrtcGroupSource.rect)
+
+        var layouts = {
+            tiledStreamingLayout: function (container, count) {
+                //var size = {parentWidth: _size.width, parentHeight: _size.height};
+                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                return tiledStreamingLayout(size, count);
+            },
+            screenSharing: function (container, count) {
+                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+
+                return screenSharingLayout(count, size, true);
+            },
+            sideScreenSharing: function (container, count) {
+                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+
+                return sideScreenSharingLayout(count, size);
+            },
+            floatingScreenSharing: function (container, count) {
+                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+
+                return floatingScreenSharingLayout(count, size);
+            },
+            audioScreenSharing: function (container, count) {
+                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+
+                return audioScreenSharingLayout(count, size, true);
+            },
+            loudestFullScreen: function (container, count) {
+                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+
+                return audioScreenSharingLayout(count, size, true);
+            }
+        }
+
+        /*function getCurrentLayoutRects() {
+            var actualLayoutRects = [];
+            for (let i in _webrtcGroupSource.sources) {
+                if (_webrtcGroupSource.sources[i].sourceType != 'webrtc') continue;
+                actualLayoutRects.push({
+                    key: actualLayoutRects.length,
+                    rect: _webrtcGroupSource.sources[i].rect
+                });
+            }
+            return actualLayoutRects;
+        }*/
+
+        function getCurrentLayoutRects() {
+            var actualLayoutRects = [];
+
+            if (_layoutManagerContext.basicGridRects.length >= _layoutManagerContext.currentRects.length) {
+                //if (screens.length >= _layoutManagerContext.currentRects.length) {
+                for (let i in _layoutManagerContext.currentRects) {
+                    //if (_screens[i].sourceType != 'webrtc') continue;
+                    //let rect = _layoutManagerContext.currentRects[i].getBoundingClientRect();
+                    let rect = _layoutManagerContext.currentRects[i];
+                    actualLayoutRects.push({
+                        key: i,
+                        rect: rect
+                        //rect: new DOMRect(rect.x - parentRect.x, rect.y - parentRect.y, rect.width, rect.height)
+                    });
+                }
+            } else {
+                for (let i in _webrtcGroupSource.sources) {
+                    if (_webrtcGroupSource.sources[i].sourceType != 'webrtc' || !_webrtcGroupSource.sources[i].active) continue;
+                    actualLayoutRects.push({
+                        key: i,
+                        rect: _webrtcGroupSource.sources[i].rect
+                    });
+                }
+            }
+            return actualLayoutRects;
+        }
+
+        function findClosestRectIndex(rect, rects) {
+            var distance = function (x1, y1, x2, y2) {
+                return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
+            }
+
+            rects = rects.map(function (o, i) {
+                return {
+                    key: i,
+                    rect: o
+                }
+            });
+
+            if (rects.length != 0) {
+
+                let closestRect = rects.reduce(function (prev, current, index) {
+                    return (distance(current.rect.left + (current.rect.width / 2), current.rect.top + (current.rect.height / 2), rect.left + (rect.width / 2), rect.top + (rect.height / 2)) < distance(prev.rect.left + (prev.rect.width / 2), prev.rect.top + (prev.rect.height / 2), rect.left + (rect.width / 2), rect.top + (rect.height / 2))) ? current : prev;
+                })
+
+                return closestRect.key;
+
+            } else {
+                return null;
+            }
+        }
+
+        function updateRealToBasicGrid(action) {
+            log('updateRealToBasicGrid START', action)
+
+            var actualLayoutRects = getCurrentLayoutRects(action);
+            var basicGridRectsClone = [..._layoutManagerContext.basicGridRects];
+
+
+            log('updateRealToBasicGrid updateRects', _layoutManagerContext.basicGridRects.length, _layoutManagerContext.basicGridRects);
+            log('updateRealToBasicGrid updateRects', actualLayoutRects.length);
+
+            //for(let r = _layoutManagerContext.basicGridRects.length - 1; r >= 0 ; r--){
+            for (let r in actualLayoutRects) {
+                let rect = actualLayoutRects[r].rect;
+
+                log('updateRealToBasicGrid actualLayoutRectsClone', basicGridRectsClone);
+                log('updateRealToBasicGrid rect', rect);
+
+                let closestIndex = findClosestRectIndex(rect, basicGridRectsClone);
+
+                log('updateRealToBasicGrid closestIndex1', r, closestIndex);
+                log('updateRealToBasicGrid closestIndex2', rect.x, rect.y, rect.width, rect.height);
+                if (basicGridRectsClone[closestIndex]) {
+                    log('updateRealToBasicGrid closestIndex3 rect', basicGridRectsClone[closestIndex]);
+                }
+
+                if (closestIndex === null) continue;
+
+                actualLayoutRects[r].rect = new DOMRect(basicGridRectsClone[closestIndex].x, basicGridRectsClone[closestIndex].y, basicGridRectsClone[closestIndex].width, basicGridRectsClone[closestIndex].height);
+
+                /*var diffTop = Math.abs((newPositionRect.top + (newPositionRect.height / 2)) - (actualLayoutRects[closestIndex].rect.top + (actualLayoutRects[closestIndex].rect.height / 2)));
+                var diffLeft = Math.abs((newPositionRect.left + (newPositionRect.width / 2)) - (actualLayoutRects[closestIndex].rect.left + (actualLayoutRects[closestIndex].rect.width / 2)));
+                if ((diffTop + diffLeft) / 2 > 2) {
+                    actualLayoutRects[closestIndex].rect = newPositionRect;
+                }*/
+
+                for (let c in basicGridRectsClone) {
+                    if (parseInt(c) == closestIndex) {
+                        basicGridRectsClone.splice(c, 1);
+                    }
+                }
+
+            }
+
+            let results = actualLayoutRects.map(function (o) {
+                return o.rect;
+            });
+
+            return results;
+        }
+
+        function tiledStreamingLayout(container, count) {
+            log('tiledStreamingLayout START', count, _layoutManagerContext.currentRects.length)
+            let layoutIsSwitching = false;
+            if (_layoutManagerContext.currentGenerator != 'tiledStreamingLayout') {
+                layoutIsSwitching = true
+            }
+
+            _layoutManagerContext.currentGenerator = 'tiledStreamingLayout';
+
+
+            let currentRectsNum = getCurrentLayoutRects().length;
+
+            log('tiledStreamingLayout currentRectsNum', count, currentRectsNum, _layoutManagerContext.currentRects.length)
+
+            if (currentRectsNum == 0 || layoutIsSwitching) {
+                log('tiledStreamingLayout 0')
+
+                _layoutManagerContext.currentRects = _layoutManagerContext.basicGridRects = build(container, count);
+            } else {
+
+                if (count > currentRectsNum) {
+                    log('tiledStreamingLayout 1')
+
+                    /* _layoutManagerContext.basicGridRects = build(container, count);
+                    let numOfEls = _layoutManagerContext.basicGridRects.length - currentRectsNum;
+                    let last = _layoutManagerContext.basicGridRects.slice(Math.max(_layoutManagerContext.basicGridRects.length - numOfEls, 0))
+ 
+                    log('tiledStreamingLayout 1 last', last)
+                    
+                    _layoutManagerContext.currentRects = _layoutManagerContext.currentRects.concat(last);
+                    
+                    log('tiledStreamingLayout 1 currentRects', _layoutManagerContext.currentRects)
+
+                    _layoutManagerContext.currentRects = updateRealToBasicGrid('add'); */
+
+                    _layoutManagerContext.currentRects = build(container, count);
+
+
+                } else if (count < currentRectsNum) {
+                    log('tiledStreamingLayout 2')
+
+                    /* _layoutManagerContext.basicGridRects = build(container, count);
+                    _layoutManagerContext.currentRects = updateRealToBasicGrid('remove'); */
+
+                    _layoutManagerContext.currentRects = build(container, count);
+                } else {
+                    log('tiledStreamingLayout 3')
+
+                    /* _layoutManagerContext.basicGridRects = build(container, count);
+                    _layoutManagerContext.currentRects = updateRealToBasicGrid('remove'); */
+
+                    _layoutManagerContext.currentRects = build(container, count);
+                }
+            }
+
+            return _layoutManagerContext.currentRects;
+
+            function build() {
+                log('build')
+                var size = container;
+
+
+                if (count == 1) {
+                    return simpleGrid(count, size, 1);
+                } else if (count == 2) {
+                    return simpleGrid(count, size, 2);
+                } else if (count == 3) {
+                    return simpleGrid(count, size, 3);
+                } else if (count == 4) {
+                    return simpleGrid(count, size, 2);
+                } else if (count == 5) {
+                    return simpleGrid(count, size, 3);
+                } else if (count >= 6 && count < 13) {
+                    return simpleGrid(count, size, 3);
+                } else {
+                    return simpleGrid(count, size, 4);
+                }
+            }
+
+            function getElementSizeKeepingRatio(initSize, baseSize) {
+                log('getElementSizeKeepingRatio', baseSize.width, initSize.width, baseSize.height, initSize.height)
+                var ratio = Math.min(baseSize.width / initSize.width, baseSize.height / initSize.height);
+
+                return { width: Math.floor(initSize.width * ratio), height: Math.floor(initSize.height * ratio) };
+            }
+
+            function simpleGrid(count, size, perRow, rowsNum) {
+                //log('simpleGrid', size, count);
+                var rects = [];
+                var innerMargin = _webrtcGroupSource.params.tiledLayoutInnerMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutInnerMargins) : 0;
+                var outerHorizontalMargin = _webrtcGroupSource.params.tiledLayoutOuterHorizontalMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutOuterHorizontalMargins) : 0;
+                var outerVerticalMargin = _webrtcGroupSource.params.tiledLayoutOuterVerticalMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutOuterVerticalMargins) : 0;
+
+                var rectHeight;
+                var rectWidth = ((size.parentWidth - (innerMargin * (perRow - 1)) - (outerHorizontalMargin * 2)) / perRow);
+
+                if (rowsNum == null) {
+                    rowsNum = Math.ceil(count / perRow);
+                }
+
+                rectHeight = (size.parentHeight - (innerMargin * (rowsNum - 1)) - (outerVerticalMargin * 2)) / rowsNum;
+
+                var isNextNewLast = false;
+                var rowItemCounter = 1;
+                var i;
+                for (i = 1; i <= count; i++) {
+                    log('simpleGrid for', currentRow, rowsNum, i);
+
+                    var prevRect = rects[rects.length - 1] ? rects[rects.length - 1] : new DOMRect(size.x, size.y, 0, 0);
+                    var currentRow = isNextNewLast ? rowsNum : Math.ceil(i / perRow);
+                    var isNextNewRow = rowItemCounter == perRow;
+                    isNextNewLast = isNextNewLast == true ? true : isNextNewRow && currentRow + 1 == rowsNum;
+
+                    let x, y;
+                    if (rowItemCounter == 1) {
+                        if (rects.length == 0) {
+                            y = (prevRect.y + prevRect.height) + outerVerticalMargin;
+                        } else {
+                            y = (prevRect.y + prevRect.height) + innerMargin;
+                        }
+                        x = size.x + outerHorizontalMargin;
+                    } else {
+                        y = prevRect.y;
+                        x = prevRect.x + prevRect.width + innerMargin;
+                    }
+                    log('simpleGrid for y', y, i);
+
+                    var rect = new DOMRect(x, y, rectWidth, rectHeight);
+
+                    rects.push(rect);
+
+                    if (rowItemCounter == perRow) {
+                        rowItemCounter = 1;
+                    } else rowItemCounter++;
+                }
+
+                log('simpleGrid rects', rects, rects.length);
+
+                return rects;
+                let rcts = centralizeRects(rects);
+                log('simpleGrid centralizeRects', rcts, rcts.length);
+
+                return rcts;
+            }
+
+            function getRectsRows(rects) {
+                var rows = {};
+                var i, count = rects.length;
+                for (i = 0; i < count; i++) {
+                    var rect = rects[i];
+
+                    if (rows[rect.top] == null) rows[rect.top] = [];
+
+                    rows[rect.top].push({ indx: i, top: rect.top, rect: rect, side: 'none' });
+
+                }
+
+                var rowsArray = [];
+                for (let property in rows) {
+                    if (rows.hasOwnProperty(property)) {
+                        rowsArray.push(rows[property]);
+                    }
+                }
+
+                return rowsArray;
+            }
+
+            function centralizeRects(rects) {
+
+                var centerX = container.x + container.parentWidth / 2;
+                var centerY = container.y + container.parentHeight / 2;
+
+                var minY = Math.min.apply(Math, rects.map(function (r) { return r.y; }));
+                var maxY = Math.max.apply(Math, rects.map(function (r) { return r.y + r.height; }));
+
+                var sortedRows = getRectsRows(rects);
+                log('centralizeRects sortedRows', sortedRows)
+
+                var alignedRects = []
+                for (let r in sortedRows) {
+                    let row = sortedRows[r].map(function (r) { return r.rect; });
+                    var rowMinX = Math.min.apply(Math, row.map(function (r) { return r.x; }));
+                    var rowMaxX = Math.max.apply(Math, row.map(function (r) { return r.x + r.width; }));
+                    var rowTotalWidth = rowMaxX - rowMinX;
+                    log('centralizeRects rowTotalWidth', rowMinX, rowMaxX, rowTotalWidth)
+                    log('centralizeRects centerX', centerX)
+                    var newXPosition = centerX - (rowTotalWidth / 2);
+                    log('centralizeRects newXPosition', newXPosition)
+
+                    var moveAllRectsOn = newXPosition - rowMinX;
+
+                    for (let s = 0; s < row.length; s++) {
+                        alignedRects.push(new DOMRect(row[s].left + moveAllRectsOn, row[s].top, row[s].width, row[s].height));
+                    }
+                }
+
+                var totalHeight = maxY - minY;
+
+                var newTopPosition = centerY - (totalHeight / 2);
+                var moveAllRectsOn = newTopPosition - minY;
+                for (let s = 0; s < alignedRects.length; s++) {
+                    alignedRects[s] = new DOMRect(alignedRects[s].left, alignedRects[s].top + moveAllRectsOn, alignedRects[s].width, alignedRects[s].height);
+                }
+
+                return alignedRects;
+            }
+        }
+
+        function screenSharingLayout(count, size, maximized) {
+            log('screenSharingLayout START')
+            _layoutManagerContext.currentGenerator = 'screenSharingLayout';
+            var rects = [];
+
+            if (maximized) {
+                var mainScreenRect = new DOMRect(size.x, size.y, size.parentWidth, size.parentHeight);
+                rects.push(mainScreenRect);
+                count--;
+            }
+
+            var rectWidth, rectHeight;
+            if (_size.width > _size.height) {
+                rectHeight = _size.height / 100 * 15.5;
+                rectWidth = rectHeight / 9 * 16;
+            } else {
+                rectWidth = _size.width / 100 * 16.5;
+                rectHeight = rectWidth / 16 * 9;
+            }
+            var spaceBetween = 10;
+            var totalRects = (size.parentWidth * (size.parentHeight - 66)) / ((rectWidth + spaceBetween) * (rectHeight + spaceBetween));
+            var perCol = Math.floor((size.parentHeight - 66) / (rectHeight + spaceBetween));
+            var perRow = Math.floor(size.parentWidth / (rectWidth + spaceBetween));
+
+            var side = 'right'
+            var isNextNewLast = false;
+            var createNewColOnRight = null;
+            var createNewColOnLeft = null;
+            var latestRightRect = null;
+            var latestLeftRect = null;
+            var colItemCounter = 1;
+            var leftSideCounter = 0;
+            var rightSideCounter = 0;
+            var i;
+            for (i = 1; i <= count; i++) {
+                var firstRect = new DOMRect(size.parentWidth, size.parentHeight - 66, rectWidth, rectHeight)
+                var prevRect = rects.length > 1 ? rects[rects.length - 2] : firstRect;
+                var currentCol = isNextNewLast ? perRow : Math.ceil(i / perCol);
+                var isNextNewCol = colItemCounter == perCol;
+                isNextNewLast = isNextNewLast == true ? true : isNextNewCol && currentCol + 1 == perRow;
+
+                var x, y, rect, prevRect;
+                if (side == "right") {
+                    prevRect = latestRightRect;
+                    if (rightSideCounter > 0 && !createNewColOnRight) {
+                        y = prevRect.y - (rectHeight + spaceBetween);
+                        x = prevRect.x;
+                    } else if (createNewColOnRight) {
+                        y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
+                        x = prevRect.x - (rectWidth + spaceBetween);
+                        createNewColOnRight = false;
+                    } else {
+                        y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
+                        x = size.x + (size.parentWidth - (rectWidth + spaceBetween));
+                    }
+                    rightSideCounter++;
+
+                    rect = new DOMRect(x, y, rectWidth, rectHeight);
+                    latestRightRect = rect;
+
+                    side = 'left';
+
+                    if (rightSideCounter % perCol == 0) {
+                        createNewColOnRight = true;
+                    }
+                } else {
+                    prevRect = latestLeftRect;
+                    if (leftSideCounter > 0 && !createNewColOnLeft) {
+                        y = prevRect.y - (rectHeight + spaceBetween);
+                        x = prevRect.x;
+                    } else if (createNewColOnLeft) {
+                        y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
+                        x = prevRect.x + prevRect.width + spaceBetween;
+                        createNewColOnLeft = false;
+                    } else {
+                        y = size.y + ((size.parentHeight - 66) - (rectHeight + spaceBetween));
+                        x = size.x + spaceBetween;
+                    }
+                    leftSideCounter++;
+
+                    rect = new DOMRect(x, y, rectWidth, rectHeight);
+                    latestLeftRect = rect;
+
+                    side = 'right';
+
+                    if (leftSideCounter % perCol == 0) {
+                        createNewColOnLeft = true;
+                    }
+                }
+
+                rects.push(rect);
+
+                if (isNextNewCol) {
+                    colItemCounter = 1;
+                } else colItemCounter++;
+            }
+
+            return rects;
+        }
+
+        function audioScreenSharingLayout(count, size, maximized) {
+            var initCount = count;
+            //log('audioScreenSharingLayout START', count)
+            _layoutManagerContext.currentGenerator = 'audioScreenSharingLayout';
+            var rects = [];
+
+            if (maximized) {
+                var mainScreenRect = new DOMRect(size.x, size.y, size.parentWidth, size.parentHeight);
+                rects.push(mainScreenRect);
+                count--;
+            }
+
+            var rectWidth, rectHeight;
+            if (_size.width > _size.height) {
+                rectHeight = _size.height / 100 * 15.5;
+                rectWidth = rectHeight / 9 * 16;
+            } else {
+                rectWidth = _size.width / 100 * 16.5;
+                rectHeight = rectWidth / 16 * 9;
+            }
+
+
+            var spaceBetween = 10;
+            //var totalRects = (size.parentWidth * size.parentHeight) / ((rectWidth + spaceBetween) * (rectHeight + spaceBetween));
+            var perCol = Math.floor(size.parentHeight / (rectHeight + spaceBetween));
+            var perRow = Math.floor(size.parentWidth / (rectWidth + spaceBetween));
+            var oneSidePerRow = Math.floor((size.parentWidth / 100 * 20) / (rectWidth + spaceBetween));
+            var totalRects = (oneSidePerRow * perCol) * 2;
+
+            if (totalRects < count) {
+                var newPerCol, newPerRow, newOneSidePerRow, newTotalRects;
+                var newRectWidth = rectWidth;
+                var newRectHeight = rectHeight;
+                var ratio = rectWidth / rectHeight;
+                function decrementSize() {
+                    if (newRectWidth <= 0 || newRectHeight <= 0) return;
+                    newRectWidth = newRectWidth - 1;
+                    newRectHeight = newRectWidth / ratio;
+                    newPerCol = Math.floor(size.parentHeight / (newRectHeight + spaceBetween));
+                    newPerRow = Math.floor(size.parentWidth / (newRectWidth + spaceBetween));
+                    newOneSidePerRow = Math.floor((size.parentWidth / 100 * 20) / (newRectWidth + spaceBetween));
+
+                    newTotalRects = (newOneSidePerRow * newPerCol) * 2;
+
+                    if (newTotalRects < count) {
+                        decrementSize();
+                    }
+                }
+
+                decrementSize()
+                perCol = newPerCol;
+                perRow = newPerRow;
+                totalRects = newTotalRects;
+                rectWidth = newRectWidth;
+                rectHeight = newRectHeight;
+            }
+
+
+            var createNewRow = null;
+            var latestRect = null;
+            var rowItemCounter = 0;
+            var i;
+            for (i = 1; i <= count; i++) {
+                var firstRect = new DOMRect(size.parentWidth, size.parentHeight, rectWidth, rectHeight)
+                var prevRect = rects.length > 1 ? rects[rects.length - 2] : firstRect;
+                var currentRow = Math.ceil(i / perRow);
+
+                var x, y, rect, prevRect;
+                prevRect = latestRect;
+                if (rowItemCounter > 0 && !createNewRow) {
+                    y = prevRect.y;
+                    x = prevRect.x - (rectWidth + spaceBetween);
+                } else if (createNewRow) {
+                    y = prevRect.y - (rectHeight + spaceBetween);
+                    x = size.x + (size.parentWidth - (rectWidth + spaceBetween));
+                    createNewRow = false;
+                } else {
+                    y = size.y + (size.parentHeight - (rectHeight + spaceBetween));
+                    x = size.x + (size.parentWidth - (rectWidth + spaceBetween));
+                }
+                rowItemCounter++;
+
+                rect = new DOMRect(x, y, rectWidth, rectHeight);
+                latestRect = rect;
+
+                if (rowItemCounter % perRow == 0) {
+                    createNewRow = true;
+                }
+
+                rects.push(rect);
+            }
+
+            return rects;
+        }
+
+        function floatingScreenSharingLayout(count, size) {
+
+            _layoutManagerContext.currentGenerator = 'floatingScreenSharing';
+
+            let cameraRectWidth = size.parentWidth / 100 * 60;
+            let cameraRect = new DOMRect(size.x, size.y, cameraRectWidth, size.parentHeight);
+
+            let screensharingWidth = size.parentWidth / 100 * 47;
+            let screensharingHeight = screensharingWidth / 16 * 9;
+            let screensharingX = size.x + size.parentWidth - screensharingWidth - (size.parentWidth / 100 * 0.7);
+            let screensharingY = (size.y + (size.parentHeight / 2)) - (screensharingHeight / 2);
+            let screensharingRect = new DOMRect(screensharingX, screensharingY, screensharingWidth, screensharingHeight);
+            let loudestHeight = size.parentHeight - screensharingRect.bottom;
+            let loudestWidth = loudestHeight / 9 * 16;
+            let loudestUserRect = new DOMRect(cameraRect.x + cameraRect.width, screensharingY + screensharingHeight, loudestWidth, loudestHeight);
+            return [screensharingRect, cameraRect, loudestUserRect];
+        }
+
+        function sideScreenSharingLayout(count, size) {
+            log('sideScreenSharingLayout START', count, _layoutManagerContext.currentRects.length, _layoutManagerContext.currentGenerator)
+            var spaceBetween = 22;
+
+            if (_layoutManagerContext.currentGenerator != 'sideScreenSharingLayout') {
+                log('sideScreenSharingLayout reset currentRects')
+
+                _layoutManagerContext.currentRects = [];
+            }
+            _layoutManagerContext.currentGenerator = 'sideScreenSharingLayout';
+
+            let currentRectsNum = getCurrentLayoutRects().length;
+
+            if (currentRectsNum == 0) {
+
+                log('sideScreenSharingLayout if0')
+                _layoutManagerContext.currentRects = build();
+            } else {
+
+                log('sideScreenSharingLayout if1.0', currentRectsNum)
+                if (count > currentRectsNum) {
+                    log('sideScreenSharingLayout if1.2')
+
+                    _layoutManagerContext.basicGridRects = build();
+                    let numOfEls = _layoutManagerContext.basicGridRects.length - currentRectsNum;
+
+                    let last = _layoutManagerContext.basicGridRects.slice(Math.max(_layoutManagerContext.basicGridRects.length - numOfEls, 0))
+
+                    log('tiledStreamingLayout 1 last', last)
+                    log('tiledStreamingLayout 1 before', _layoutManagerContext.currentRects.length, _layoutManagerContext.basicGridRects.length)
+
+                    _layoutManagerContext.currentRects = updateRealToBasicGrid();
+                    log('tiledStreamingLayout 1 after', _layoutManagerContext.currentRects.length, _layoutManagerContext.basicGridRects.length)
+
+                    _layoutManagerContext.currentRects = _layoutManagerContext.currentRects.concat(last);
+                    log('tiledStreamingLayout 1 after 2', _layoutManagerContext.currentRects.length, _layoutManagerContext.basicGridRects.length)
+
+                    log('tiledStreamingLayout 1 currentRects', _layoutManagerContext.currentRects)
+
+
+                    /* _layoutManagerContext.basicGridRects = build();
+                    let numOfEls = _layoutManagerContext.basicGridRects.length - currentRectsNum;
+                    let last = _layoutManagerContext.basicGridRects.slice(Math.max(_layoutManagerContext.basicGridRects.length - numOfEls, 0))
+
+                    let updatedRects = updateRealToBasicGrid();
+                    _layoutManagerContext.currentRects = updatedRects.concat(last); */
+
+                } else if (count < currentRectsNum) {
+                    log('sideScreenSharingLayout if')
+                    _layoutManagerContext.basicGridRects = build();
+                    //_layoutManagerContext.currentRects = updateRealToBasicGrid();
+                    _layoutManagerContext.currentRects = _layoutManagerContext.basicGridRects;
+                } else {
+                    log('sideScreenSharingLayout 3')
+
+                    _layoutManagerContext.basicGridRects = build();
+                    //_layoutManagerContext.currentRects = updateRealToBasicGrid();
+                    _layoutManagerContext.currentRects = _layoutManagerContext.basicGridRects;
+                }
+            }
+
+            return _layoutManagerContext.currentRects;
+
+            function build() {
+
+                log('build')
+                let innerContainerWidth = size.parentWidth - spaceBetween * 2;
+                let innerContainerHeight = innerContainerWidth / 16 * 8;
+
+                let sideWidth = size.parentWidth / 100 * (count == 5 ? 45 : 40);
+                let sideSize = { parentWidth: sideWidth, parentHeight: innerContainerHeight + (spaceBetween * 2), x: size.x, y: size.y };
+                let rects = [];
+                if (count - 1 == 1) {
+                    rects = simpleGrid(count - 1, sideSize, 1, 1);
+                } else if (count - 1 == 2) {
+                    rects = simpleGrid(count - 1, sideSize, 1, 2, true);
+                } else if (count - 1 == 3) {
+                    rects = simpleGrid(count - 1, sideSize, 1, 3, true);
+                } else if (count - 1 == 4) {
+                    rects = simpleGrid(count - 1, sideSize, 2, 2);
+                } else if (count - 1 == 5) {
+                    rects = simpleGrid(count - 1, sideSize, 2, null, true);
+                } else if (count - 1 >= 6 && count - 1 <= 9) {
+                    rects = simpleGrid(count - 1, sideSize, 2, null, true);
+                } else if (count - 1 > 9 && count - 1 < 11) {
+                    rects = simpleGrid(count - 1, sideSize, 2, null, true);
+                } else {
+                    rects = simpleGrid(count - 1, sideSize, 3, null, true);
+                }
+                log('build: rects 1', rects.length)
+
+                log('innerContainerHeight', innerContainerHeight, size.parentHeight - (spaceBetween * 2))
+
+                if (innerContainerHeight > size.parentHeight - (spaceBetween * 2)) {
+                    innerContainerHeight = size.parentHeight - (spaceBetween * 2);
+                }
+
+                if (count == 1) {
+                    var mainScreen = new DOMRect(size.x + spaceBetween, size.y + spaceBetween, innerContainerWidth, innerContainerHeight);
+                    rects.unshift(mainScreen);
+                } else {
+                    var minX = Math.min.apply(Math, rects.map(function (rect) { return rect.x; }));
+                    var maxX = Math.max.apply(Math, rects.map(function (rect) { return rect.x + rect.width; }));
+                    log('maxX', rects, maxX)
+                    var mainScreen = new DOMRect(maxX + spaceBetween, size.y + spaceBetween, innerContainerWidth - (maxX - size.x), innerContainerHeight);
+                    rects.unshift(mainScreen);
+                }
+                log('build: rects 2', rects[0], rects[1])
+
+                //return rects;
+                return centralizeRectsVertically(rects);
+            }
+
+            function simpleGrid(count, size, perRow, rowsNum, asSquares) {
+                log('simpleGrid START', count);
+                //log('simpleGrid container size', size.parentWidth, size.parentHeight);
+                var rects = [];
+                var spaceBetween = 22;
+                var rectHeight;
+                var rectWidth = (size.parentWidth / perRow) - (spaceBetween * (perRow));
+
+                //log('simpleGrid (rectWidth * perRow', rectWidth, perRow, size.parentWidth, ((rectWidth * perRow) / size.parentWidth) * 100);
+                // if(((rectWidth * perRow) / size.parentWidth) * 100 > 24 ) rectWidth = size.parentWidth / 100 * 24;
+
+                if (rowsNum == null) {
+                    //log('simpleGrid if1');
+
+                    let primaryRectHeight = size.parentHeight / Math.ceil(count / perRow)
+                    rowsNum = Math.floor(size.parentHeight / (primaryRectHeight));
+                    if (rowsNum == 0) rowsNum = 1;
+                    log('simpleGrid if1 primaryRectHeight', primaryRectHeight, rowsNum);
+                    rectHeight = (size.parentHeight - (spaceBetween * rowsNum) - spaceBetween) / rowsNum;
+                } else {
+                    log('simpleGrid if2');
+                    rectHeight = (size.parentHeight - (spaceBetween * rowsNum) - spaceBetween) / rowsNum;
+                }
+                //log('simpleGrid rect size0', rectWidth, rectHeight);
+
+                //log('simpleGrid (rectWidth * perRow', rectWidth, perRow, size.parentWidth, ((rectWidth * perRow) / size.parentWidth) * 100);
+                let rectSize = Math.min(rectWidth, rectHeight);
+                //if(((rectSize * perRow) / size.parentWidth) * 100 > 40 ) rectSize = (size.parentWidth / 100 * 40) / perRow;
+
+                if (asSquares) {
+                    var newRectSize = getElementSizeKeepingRatio({
+                        width: 500,
+                        height: 500
+                    }, { width: rectSize, height: rectSize })
+
+                    rectWidth = newRectSize.width;
+                    rectHeight = newRectSize.height;
+                }
+
+                //log('simpleGrid rect size1', rectWidth, rectHeight);
+
+                if (rowsNum == null) rowsNum = Math.floor(size.parentHeight / (rectHeight + spaceBetween));
+                //log('simpleGrid 1', size.parentHeight, rectHeight, rectHeight + spaceBetween);
+
+                var isNextNewLast = false;
+                var rowItemCounter = 1;
+                var i;
+                for (i = 1; i <= count; i++) {
+                    //log('simpleGrid for', currentRow, rowsNum);
+
+                    var prevRect = rects[rects.length - 1] ? rects[rects.length - 1] : new DOMRect(size.x, size.y, 0, 0);
+                    var currentRow = isNextNewLast ? rowsNum : Math.ceil(i / perRow);
+                    var isNextNewRow = rowItemCounter == perRow;
+                    isNextNewLast = isNextNewLast == true ? true : isNextNewRow && currentRow + 1 == rowsNum;
+
+                    if (rowItemCounter == 1) {
+                        var y = (prevRect.y + prevRect.height) + spaceBetween;
+                        var x = size.x + spaceBetween;
+                    } else {
+                        var y = prevRect.y;
+                        var x = prevRect.x + prevRect.width + spaceBetween;
+                    }
+
+                    var rect = new DOMRect(x, y, rectWidth, rectHeight);
+
+                    rects.push(rect);
+
+                    if (rowItemCounter == perRow) {
+                        rowItemCounter = 1;
+                    } else rowItemCounter++;
+                }
+
+
+                //log('simpleGrid rects', rects);
+
+
+
+                //return centralizeRects(rects);
+                return rects;
+            }
+
+            function getRectsRows(rects) {
+                var rows = {};
+                var i, count = rects.length;
+                for (i = 0; i < count; i++) {
+                    var rect = rects[i];
+
+                    if (rows[rect.top] == null) rows[rect.top] = [];
+
+                    rows[rect.top].push({ indx: i, top: rect.top, rect: rect, side: 'none' });
+
+                }
+
+                var rowsArray = [];
+                for (var property in rows) {
+                    if (rows.hasOwnProperty(property)) {
+                        rowsArray.push(rows[property]);
+                    }
+                }
+
+                return rowsArray;
+            }
+
+            function centralizeRects(rects) {
+
+                var centerX = size.parentWidth / 2;
+                var centerY = size.parentHeight / 2;
+
+                var minY = Math.min.apply(Math, rects.map(function (r) { return r.y; }));
+                var maxY = Math.max.apply(Math, rects.map(function (r) { return r.y + r.height; }));
+
+                var sortedRows = getRectsRows(rects);
+                log('centralizeRects sortedRows', sortedRows)
+
+                var alignedRects = []
+                for (let r in sortedRows) {
+                    let row = sortedRows[r].map(function (r) { return r.rect; });
+                    var rowMinX = Math.min.apply(Math, row.map(function (r) { return r.x; }));
+                    var rowMaxX = Math.max.apply(Math, row.map(function (r) { return r.x + r.width; }));
+                    var rowTotalWidth = rowMaxX - rowMinX;
+                    log('centralizeRects rowTotalWidth', rowMinX, rowMaxX, rowTotalWidth)
+                    log('centralizeRects centerX', centerX)
+                    var newXPosition = centerX - (rowTotalWidth / 2);
+                    log('centralizeRects newXPosition', newXPosition)
+
+                    var moveAllRectsOn = newXPosition - rowMinX;
+
+                    for (let s = 0; s < row.length; s++) {
+                        alignedRects.push(new DOMRect(row[s].left + moveAllRectsOn, row[s].top, row[s].width, row[s].height));
+                    }
+                }
+
+                var totalHeight = maxY - minY;
+
+                var newTopPosition = centerY - (totalHeight / 2);
+                var moveAllRectsOn = newTopPosition - minY;
+                for (let s = 0; s < alignedRects.length; s++) {
+                    alignedRects[s] = new DOMRect(alignedRects[s].left, alignedRects[s].top + moveAllRectsOn, alignedRects[s].width, alignedRects[s].height);
+                }
+
+                return alignedRects;
+            }
+
+            function centralizeRectsVertically(rects) {
+
+                var centerY = size.parentHeight / 2;
+
+                var minY = Math.min.apply(Math, rects.map(function (r) { return r.y; }));
+                var maxY = Math.max.apply(Math, rects.map(function (r) { return r.y + r.height; }));
+
+                var sortedRows = getRectsRows(rects);
+                log('centralizeRects sortedRows', sortedRows)
+
+                var totalHeight = maxY - minY;
+
+                var newTopPosition = size.y + (centerY - (totalHeight / 2));
+                var moveAllRectsOn = newTopPosition - minY;
+                for (let s = 0; s < rects.length; s++) {
+                    rects[s] = new DOMRect(rects[s].left, rects[s].top + moveAllRectsOn, rects[s].width, rects[s].height);
+                }
+
+                return rects;
+            }
+
+            function getElementSizeKeepingRatio(initSize, baseSize) {
+                log('getElementSizeKeepingRatio', baseSize.width, initSize.width, baseSize.height, initSize.height)
+                var ratio = Math.min(baseSize.width / initSize.width, baseSize.height / initSize.height);
+
+                return { width: Math.floor(initSize.width * ratio), height: Math.floor(initSize.height * ratio) };
+            }
+        }
+
+        return layouts[layoutName](new DOMRect(0, 0, _size.width, _size.height), numberOfRects);
+    }
+
+}
+
+
+
+function EventSystem() {
+
+    var events = {};
+
+    var CustomEvent = function (eventName) {
+
+        this.eventName = eventName;
+        this.callbacks = [];
+
+        this.registerCallback = function (callback) {
+            this.callbacks.push(callback);
+        }
+
+        this.unregisterCallback = function (callback) {
+            const index = this.callbacks.indexOf(callback);
+            if (index > -1) {
+                this.callbacks.splice(index, 1);
+            }
+        }
+
+        this.fire = function (data) {
+            const callbacks = this.callbacks.slice(0);
+            callbacks.forEach((callback) => {
+                callback(data);
+            });
+        }
+    }
+
+    var dispatch = function (eventName, data) {
+        const event = events[eventName];
+        if (event) {
+            event.fire(data);
+        }
+    }
+
+    var on = function (eventName, callback) {
+        let event = events[eventName];
+        if (!event) {
+            event = new CustomEvent(eventName);
+            events[eventName] = event;
+        }
+        event.registerCallback(callback);
+    }
+
+    var off = function (eventName, callback) {
+        const event = events[eventName];
+        if (event && event.callbacks.indexOf(callback) > -1) {
+            event.unregisterCallback(callback);
+            if (event.callbacks.length === 0) {
+                delete events[eventName];
+            }
+        }
+    }
+
+    var destroy = function () {
+        events = {};
+    }
+
+    return {
+        dispatch: dispatch,
+        on: on,
+        off: off,
+        destroy: destroy
+    }
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5
+    ? 4 * t * t * t
+    : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+
+// z boost for items whose rect is animating. Smaller than the gap between z bands (1000),
+// so a moving tile passes over still tiles but never over a higher band (presenter camera, overlay).
+const Z_MOVING_BOOST = 500;
+
+const SCENE_TRANSITION_DURATION = 500; // ms; TweenItems and the _transitionData cleanup timer use the same value
+
+// rect a scene item shows by itself (its own layout animation), ignoring any scene-transition override
+function presentationRect(item) {
+  return (item.visual && item.visual.rect) || item.rect;
+}
+
+function rectsEqual(a, b) {
+  if (a == null || b == null) return a == b;
+  return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5
+      && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5;
+}
+
+function rectCenterDist2(a, b) {
+  const dx = (a.x + a.width / 2) - (b.x + b.width / 2);
+  const dy = (a.y + a.height / 2) - (b.y + b.height / 2);
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Re-sort, in place, each contiguous run of webrtc-group items in a scene's visualSources by currentZ().
+ * visualSources is drawn from the end to index 0, so the highest z goes first (drawn last = on top).
+ * Called every frame because z changes during animations (mid-way depth switch, moving boost).
+ */
+function sortGroupItemsByZ(list) {
+  let i = 0;
+  while (i < list.length) {
+    const g = list[i].parentGroup;
+    if (!g || !g.items || typeof list[i].currentZ !== 'function') { i++; continue; }
+    let j = i + 1;
+    while (j < list.length && list[j].parentGroup === g) j++;
+    if (j - i > 1) {
+      const run = list.slice(i, j).map(function (it) { return { it: it, z: it.currentZ() }; });
+      run.sort(function (a, b) { return b.z - a.z; });
+      for (let k = 0; k < run.length; k++) list[i + k] = run[k].it;
+    }
+    i = j;
+  }
+}
+
+// plain {x, y, width, height} copy; works for objects with getter-based x/y/width/height too
+// (object spread would only copy own enumerable props, e.g. _x/_y)
+function copyRect(r) {
+  return r == null ? null : { x: r.x, y: r.y, width: r.width, height: r.height };
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpRect(from, to, t) {
+  return {
+    x:      lerp(from.x,      to.x,      t),
+    y:      lerp(from.y,      to.y,      t),
+    width:  lerp(from.width,  to.width,  t),
+    height: lerp(from.height, to.height, t),
+  };
+}
+
+function generateId() {
+    return Date.now().toString(36) + Math.random().toString(36).replace(/\./g, "");
 }

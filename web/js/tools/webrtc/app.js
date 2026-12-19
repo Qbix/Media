@@ -340,6 +340,18 @@ Q.Media.WebRTCRoomClient = function app(options){
                 return true;
             });
         };
+
+        this.getTracksByPurpose = function (purpose) {
+            if(typeof this.getTransceiverByPurpose != 'undefined') {
+                let transceiver = this.getTransceiverByPurpose(purpose);
+                if(transceiver) return [transceiver.track];
+                return;
+            }
+            
+            return this.tracks.filter(function (t) {
+                return t.purpose == purpose;
+            })
+        }
         /**
          * Removes track from participants tracks list and stops sending it to all participants
          *
@@ -801,6 +813,15 @@ Q.Media.WebRTCRoomClient = function app(options){
             app.event.dispatch('audioUnmuted', this);
 
         };
+
+        this.getTransceiverByPurpose = function (purpose) {
+            for (let s = this.transceivers.length - 1; s >= 0; s--) {
+                if (this.transceivers[s].type == purpose ) {
+                    return this.transceivers[s];
+                }
+            }
+            return null;
+        }
     }
 
     RemoteParticipant.__proto__ = Participant;
@@ -2847,6 +2868,7 @@ Q.Media.WebRTCRoomClient = function app(options){
                 if(event.transceiver.mid == existingParticipant.transceivers[i].mid) {
                     trackToAttach.transceiverInfo = existingParticipant.transceivers[i];
                     trackToAttach.purpose = existingParticipant.transceivers[i].type;
+                    existingParticipant.transceivers[i].track = trackToAttach;
                     break;
                 }
             }

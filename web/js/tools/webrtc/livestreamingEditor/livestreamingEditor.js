@@ -393,7 +393,7 @@
                         syncList();
                     }
 
-                    function selectScene(sceneIdOrObject) {
+                    function selectScene(sceneIdOrObject, byUserAction) {
                         let sceneItem;
                         if(typeof sceneIdOrObject == 'string') {
                             sceneItem = _scenesList.filter(function(s){
@@ -414,6 +414,7 @@
                         var switchScene = _activeScene != sceneItem;
                         var prevScene = _activeScene;
                         _activeScene = sceneItem;
+                        sceneItem.selectedByUserAction = byUserAction; // read in switchCanvasScene()
                         if(prevScene) {
                             let prevSources = prevScene.sourcesInterface.getSourcesList();
                             log('selectScene: deselect prev sources START')
@@ -438,8 +439,9 @@
                                 allParticipantsListItem.resizingElement.parentElement.removeChild(allParticipantsListItem.resizingElement);
                             }*/
                         }
-                        tool.canvasComposer.selectScene(_activeScene.sceneInstance);
-
+                        // Build the scene's sources column first: on the first visit it creates the scene's webrtc group
+                        // (async) and picks its default layout. The canvas is switched only when the group exists,
+                        // so the scene transition has the target scene's items to match and animate to.
                         if (_sourcesColumnEl) {
                             let sourceColAlreadyExists = _sourcesColumnEl.querySelector('.live-editor-sources-inner');
                             if(sourceColAlreadyExists != null && sourceColAlreadyExists.parentElement) {
@@ -468,6 +470,22 @@
                             activeDialog.previewBoxEl.appendChild(allParticipantsListItem.resizingElement);
                         }*/
 
+                        let groupReady = sceneItem.sourcesInterface.webrtcGroupReady();
+                        if (groupReady) {
+                            groupReady.catch(function () {}).then(function () {
+                                if (_activeScene !== sceneItem) return; // another scene was selected meanwhile
+                                switchCanvasScene();
+                            });
+                        } else {
+                            switchCanvasScene();
+                        }
+                    }
+
+                    // second part of selectScene: switch the canvas (starts the scene transition) and refresh UI
+                    function switchCanvasScene() {
+                        let byUserAction = _activeScene.selectedByUserAction;
+                        tool.canvasComposer.selectScene(_activeScene.sceneInstance);
+
                         let webrtcGroups = _activeScene.sourcesInterface.getWebrtcGroupListItems()
                         for(let i in webrtcGroups) {
                             if(webrtcGroups[i].sourceInstance) {
@@ -477,7 +495,7 @@
 
                         _activeScene.sourcesInterface.update();
                         optionsColumn.update();
-                        _eventDispatcher.dispatch('sceneSelected', _activeScene);
+                        _eventDispatcher.dispatch('sceneSelected', { scene: _activeScene, byUserAction: byUserAction});
                     }
 
                     function moveSceneUp(sceneId) {
@@ -625,7 +643,7 @@
                             log('_eventDispatcher', _eventDispatcher)
                             
                             if(_watermark) {
-                                item.sourcesInterface.addWatermark(_watermark, scenes[s]);
+                                //item.sourcesInterface.addWatermark(_watermark, scenes[s]);
                             }
 
                             handleAppEvents(item);
@@ -928,7 +946,7 @@
                         });
 
                         selectDropDown.addEventListener('change', function (e) {
-                            selectScene(e.target.value);
+                            selectScene(e.target.value, true);
                         })
 
                         var customSelect = new CustomSelect(selectDropDown);
@@ -1022,8 +1040,9 @@
                             }
                         };
 
-                        _eventDispatcher.on('sceneSelected', function (scene) {
-                            customSelect.value = scene.sceneInstance.id;
+                        _eventDispatcher.on('sceneSelected', function (e) {
+                            if(e.byUserAction) return;
+                            customSelect.value = e.scene.sceneInstance.id;
                         });
                        
 
@@ -1105,6 +1124,7 @@
                     var _layoutsListCustomSelect = null;
                     var _autoSwitchToScreensharingLayoutAndBack = false;
                     var _participantsList = null;
+                    var _webrtcGroupPromise = null; // pending creation of this scene's webrtc group (first visit)
                     var _webrtcListGroups = [];
                     var _sceneSourcesColumnEl = null;
                     var _sourcesListEl = null;
@@ -1597,19 +1617,10 @@
                             isActive: function () {
                                 log('ParticipantsList: isActive', this)
                                 let listInstance = this;
-                                var sources = _scene.sceneInstance.sources;
+                                var sources = tool.canvasComposer.getSources();
                                 log('ParticipantsList: isActive: sources', sources)
 
-                                for (let s in sources) {
-
-                                    if (sources[s] == listInstance.sourceInstance) {
-                                        log('ParticipantsList: isActive active')
-                                        return true;
-                                    }
-                                }
-                                log('ParticipantsList: isActive inactive')
-
-                                return false;
+                                return sources.has(listInstance.sourceInstance.source.id);
                             }
                             
                         };
@@ -2166,7 +2177,7 @@
                             if(!item) return;
                             
                             var participant = item.participantInstance;
-                            var webrtcSources = _allParticipantsListInstance.sourceInstance.getChildSources('webrtc');
+                            var webrtcSources = _allParticipantsListInstance.sourceInstance.source.getChildSources('webrtc');
 
                             //remove inactive source
                             for(let i = item.participantSources.length - 1; i >= 0; i--) {
@@ -2460,7 +2471,7 @@
                     })
 
                     function syncList() {
-                        var sources = _scene.sceneInstance.sources;
+                        var sources = _scene.sceneInstance.sceneItems;
                         log('visual: syncList _scene', _scene);
                         log('visual: syncList _sourcesList', _sourcesList.length);
                         log('visual: syncList sources', sources.length);
@@ -2491,7 +2502,7 @@
                         }
 
                         for (let s in sources) {
-                            if(sources[s].sourceType == 'webrtcrect' || sources[s].sourceType == 'webrtctext') continue;
+                            if(sources[s].source.sourceType == 'webrtcrect' || sources[s].source.sourceType == 'webrtctext') continue;
                             let newSource = true;
                             for (let i in _sourcesList) {
                                 if(sources[s] == _sourcesList[i].sourceInstance) {
@@ -2501,8 +2512,8 @@
                             }
 
                             if(newSource) {
-                                if ((sources[s].sourceType == 'group' && sources[s].groupType == 'webrtc') || sources[s].sourceType == 'webrtc') {
-                                    if(sources[s].sourceType == 'webrtc') {
+                                if ((sources[s].source.sourceType == 'group' && sources[s].groupType == 'webrtc') || sources[s].source.sourceType == 'webrtc') {
+                                    if(sources[s].source.sourceType == 'webrtc') {
                                         //do not show webrtc sources as a separate soruces as it will be shown in ParticipantsList below
                                         continue;
                                     }
@@ -2510,7 +2521,7 @@
                                     let participantsList = new ParticipantsList(sources[s]);
                                     
                                     addItem(participantsList.getWebrtcGroupListItem());
-                                } else if (sources[s].sourceType == 'video' || sources[s].sourceType == 'videoInput' || sources[s].sourceType == 'image') {
+                                } else if (sources[s].source.sourceType == 'video' || sources[s].source.sourceType == 'videoInput' || sources[s].source.sourceType == 'image') {
                                     var listItem = new VisualListItem(sources[s]);
                                     listItem.sourceInstance = sources[s];
                                     log('visual: syncList add', listItem);
@@ -2550,7 +2561,7 @@
                                     );
                                     
                                     addItem(listItem);
-                                } else if ((sources[s].sourceType == 'group' && sources[s].groupType == 'webrtcaudio') || sources[s].sourceType == 'webrtcaudio' || sources[s].sourceType == 'audio' || sources[s].sourceType == 'audioInput') {
+                                } else if ((sources[s].source.sourceType == 'group' && sources[s].groupType == 'webrtcaudio') || sources[s].source.sourceType == 'webrtcaudio' || sources[s].source.sourceType == 'audio' || sources[s].source.sourceType == 'audioInput') {
                                     var listItem = new AudioListItem(sources[s]);
                                     log('audio: syncList add', listItem, listItem.sourceInstance);
                                     if (sources[s].active === true) {
@@ -2818,12 +2829,12 @@
                         }
                     }
 
-                    function addTeleconferenceSource(name) {
+                    async function addTeleconferenceSource(name) {
                         log('addTeleconferenceSource START');
-                        var webrtcGroup = tool.canvasComposer.videoComposer.addSource({
+                        var webrtcGroup = await tool.canvasComposer.addSceneItem({
                             sourceType: 'webrtcGroup',
                             title: name ? name : 'Participants'
-                        });
+                        }, { scene: _scene.sceneInstance }); // this scene, not necessarily the one on canvas
 
                         //webrtcGroup.currentLayout = _layoutsListSelect.value;
                         tool.canvasComposer.videoComposer.updateWebRTCLayout(webrtcGroup, _layoutsListSelect.value, null);
@@ -2911,7 +2922,7 @@
                             sourceItem.resizingElementTool.events.removeAllHandlers('moving');
                             sourceItem.resizingElementTool.events.removeAllHandlers('resizing');
                         }
-                        if(_selectedSource.sourceInstance.sourceType == 'group' && _selectedSource.sourceInstance.groupType == 'webrtc') {
+                        if(_selectedSource.sourceInstance.source.sourceType == 'group' && _selectedSource.sourceInstance.source.groupType == 'webrtc') {
                             var groupRect = _selectedSource.sourceInstance.rect;
                             log('selectSource if1')
 
@@ -2951,7 +2962,7 @@
                                     _selectedSource.sourceInstance.rect.y = topPos * timesBigger;
                                 }
                             });
-                        } else if(_selectedSource.sourceInstance.sourceType == 'webrtc') {  
+                        } else if(_selectedSource.sourceInstance.source.sourceType == 'webrtc') {  
                             log('SELECT WEBRTC', sourceItem)
                             var sourceRect = _selectedSource.sourceInstance.rect;
                             log('SELECT WEBRTC sourceRect', sourceRect)
@@ -2972,22 +2983,22 @@
                             sourceItem.resizingElement.style.border = '1px solid red';
                             sourceItem.resizingElement.style.boxSizing = 'border-box';
                             //hideResizingElement();
-                        } else if(_selectedSource.sourceInstance.sourceType == 'image' || _selectedSource.sourceInstance.sourceType == 'video' || _selectedSource.sourceInstance.sourceType == 'videoInput' || _selectedSource.sourceInstance.sourceType == 'reactions') {
+                        } else if(_selectedSource.sourceInstance.source.sourceType == 'image' || _selectedSource.sourceInstance.source.sourceType == 'video' || _selectedSource.sourceInstance.source.sourceType == 'videoInput' || _selectedSource.sourceInstance.source.sourceType == 'reactions') {
                             log('selectSource if2')
                             //showResizingElement();
                             var sourceRect = _selectedSource.sourceInstance.rect;
                             log('selectSource sourceRect', sourceRect)
                             log('selectSource sourceRect 1', sourceRect.width,  sourceRect.height,  sourceRect.x,  sourceRect.y)
                             
-                            if (_selectedSource.sourceInstance.sourceType == 'image' && !sourceItem.resizingElementTool.state.keepRatioBasedOnElement) {
+                            if (_selectedSource.sourceInstance.source.sourceType == 'image' && !sourceItem.resizingElementTool.state.keepRatioBasedOnElement) {
                                 sourceItem.resizingElementTool.state.keepRatioBasedOnElement = {
-                                    width: _selectedSource.sourceInstance.imageInstance.naturalWidth,
-                                    height: _selectedSource.sourceInstance.imageInstance.naturalHeight
+                                    width: _selectedSource.sourceInstance.source.imageInstance.naturalWidth,
+                                    height: _selectedSource.sourceInstance.source.imageInstance.naturalHeight
                                 };
                             } else if (_selectedSource.sourceInstance.sourceType == 'video' && !sourceItem.resizingElementTool.state.keepRatioBasedOnElement) {
                                 sourceItem.resizingElementTool.state.keepRatioBasedOnElement = {
-                                    width: _selectedSource.sourceInstance.videoInstance.videoWidth,
-                                    height: _selectedSource.sourceInstance.videoInstance.videoHeight
+                                    width: _selectedSource.sourceInstance.source.videoInstance.videoWidth,
+                                    height: _selectedSource.sourceInstance.source.videoInstance.videoHeight
                                 };
                             }
 
@@ -3759,7 +3770,7 @@
                         _selectedLayout = layoutKey;
 
                         for(let g in webrtcGroups) {
-                            tool.canvasComposer.videoComposer.updateWebRTCLayout(webrtcGroups[g].sourceInstance, layoutKey, null);
+                            tool.canvasComposer.videoComposer.updateWebRTCLayout(webrtcGroups[g].sourceInstance, layoutKey);
                         }
 
                         if(byHotKeys) {
@@ -3774,7 +3785,7 @@
                     function getWebrtcGroupListItems() {
                         let webrtcGroups = [];
                         for (let i in _sourcesList) {
-                            if(_sourcesList[i] && _sourcesList[i].sourceInstance && _sourcesList[i].sourceInstance.sourceType == 'group' && _sourcesList[i].sourceInstance.groupType == 'webrtc') {
+                            if(_sourcesList[i] && _sourcesList[i].sourceInstance && _sourcesList[i].sourceInstance.source.sourceType == 'group' && _sourcesList[i].sourceInstance.source.groupType == 'webrtc') {
                                 webrtcGroups.push(_sourcesList[i]);
                             }
                         }
@@ -3812,7 +3823,11 @@
                         //}
 
                         if(getWebrtcGroupListItems().length == 0) {
-                            addTeleconferenceSource();
+                            // selectScene waits for this before switching the canvas (scene transition needs the items)
+                            let pending = _webrtcGroupPromise = addTeleconferenceSource();
+                            pending.catch(function (e) { console.error(e); }).finally(function () {
+                                if (_webrtcGroupPromise === pending) _webrtcGroupPromise = null;
+                            });
                         }
 
                         _sceneSourcesColumnEl = sourcesColumnInner;
@@ -5151,6 +5166,7 @@
                     return {
                         overlaySources: _overlaySources,
                         createSourcesCol: createSourcesCol,
+                        webrtcGroupReady: function () { return _webrtcGroupPromise; },
                         update: update,
                         updateLocalControlsButtonsState: updateLocalControlsButtonsState,
                         updateSourceControlPanelButtons: updateSourceControlPanelButtons,
