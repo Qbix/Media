@@ -207,13 +207,13 @@
                         activeScene.layoutToSwitchBack = webrtcGroups[0].currentLayout;
                     }
 
-                    activeScene.sourcesInterface.selectLayout('sideScreenSharing', true);
+                    activeScene.sourcesInterface.selectLayout('sideScreenSharing', { byHotKeys: true });
                 }
 
                 function switchBackFromSideScreensharing() {
                     if(!tool.livestreamingEditor) return;
                     if (tool.screensharingStartedScene) {
-                        if(tool.screensharingStartedScene.layoutToSwitchBack) tool.screensharingStartedScene.sourcesInterface.selectLayout(tool.screensharingStartedScene.layoutToSwitchBack, true);
+                        if(tool.screensharingStartedScene.layoutToSwitchBack) tool.screensharingStartedScene.sourcesInterface.selectLayout(tool.screensharingStartedScene.layoutToSwitchBack, { byHotKeys: true });
                         tool.screensharingStartedScene.layoutToSwitchBack = null;
                         tool.screensharingStartedScene = null;
                     }
@@ -451,9 +451,10 @@
                             _sourcesColumnEl.appendChild(_activeScene.sourcesInterface.createSourcesCol());
 
                             let sceneIndex = _scenesList.indexOf(sceneItem);
-                            if(sceneIndex != -1 && _layoutsList[sceneIndex] && !_layoutsList[sceneIndex].inited) { //set default webrtc layout
-                                _layoutsList[sceneIndex].inited = true;
-                                sceneItem.sourcesInterface.selectLayout(_layoutsList[sceneIndex].key, true);
+                            if(sceneIndex != -1 && _layoutsList[sceneIndex] && !sceneItem.layoutChanged) { //set default webrtc layout
+                                sceneItem.sourcesInterface.selectLayout(_layoutsList[sceneIndex].key, { byHotKeys: true });
+                            } else if(typeof sceneItem.layoutChanged == 'string') {
+                                sceneItem.sourcesInterface.selectLayout(sceneItem.layoutChanged, { byHotKeys: true });
                             }
                         }
 
@@ -488,8 +489,8 @@
 
                         let webrtcGroups = _activeScene.sourcesInterface.getWebrtcGroupListItems()
                         for(let i in webrtcGroups) {
-                            if(webrtcGroups[i].sourceInstance) {
-                                tool.canvasComposer.videoComposer.updateWebRTCLayout(webrtcGroups[i].sourceInstance);
+                            if(webrtcGroups[i].sceneItemInstance) {
+                                tool.canvasComposer.videoComposer.applyLayout(webrtcGroups[i].sceneItemInstance);
                             }
                         }
 
@@ -762,7 +763,7 @@
                                     i++;
                                     continue;
                                 }
-                                let rect = _sourcesList[i].sourceInstance.rect;
+                                let rect = _sourcesList[i].sceneItemInstance.rect;
                                 let rectLeft = rect._x / timesBigger;
                                 let rectRight = (rect._x + rect._width) / timesBigger;
                                 let rectTop = rect._y / timesBigger;
@@ -816,12 +817,12 @@
                                 let i = 0, len = _sourcesList.length;
                                 while (i < len) {
                                     let sourceListItem = _sourcesList[i];
-                                    let sourceInstance = _sourcesList[i].sourceInstance;
+                                    let sceneItemInstance = _sourcesList[i].sceneItemInstance;
                                     if (sourceListItem.listType == 'audio') {
                                         i++;
                                         continue;
                                     }
-                                    if (sourceInstance.rect == hoveredOverRect) {
+                                    if (sceneItemInstance.rect == hoveredOverRect) {
                                         _activeScene.sourcesInterface.selectSource(sourceListItem);
                                         _hoveringElement.style.boxShadow = 'none';
                                         break;
@@ -1090,7 +1091,7 @@
                                 if (['1', '2', '3', '4', '5', '6', '7', '8', '9'].indexOf(e.key) != -1) {
                                     let layoutToActivate = _layoutsList[parseInt(e.key) - 1];
                                     if (layoutToActivate) {
-                                        _activeScene.sourcesInterface.selectLayout(layoutToActivate.key, true);
+                                        _activeScene.sourcesInterface.selectLayout(layoutToActivate.key, { byHotKeys: true });
                                     }
                                 }
                             }
@@ -1604,7 +1605,7 @@
                         }
                     });
 
-                    function ParticipantsList(webrtcGroupSource){
+                    function ParticipantsList(groupSceneItem){
                         var _participantsList = [];
                         var _participantsContainerEl = null;
                         var _participantsListEl = null;
@@ -1612,7 +1613,8 @@
                         var _allParticipantsListInstance = {
                             listItemEl: null,
                             listType: 'allParticipants',
-                            _sourceInstance: webrtcGroupSource,
+                            sceneItemInstance: groupSceneItem,
+                            _sourceInstance: groupSceneItem.source,
                             get sourceInstance() {return this._sourceInstance;},
                             isActive: function () {
                                 log('ParticipantsList: isActive', this)
@@ -1620,10 +1622,114 @@
                                 var sources = tool.canvasComposer.getSources();
                                 log('ParticipantsList: isActive: sources', sources)
 
-                                return sources.has(listInstance.sourceInstance.source.id);
+                                return sources.has(listInstance.sourceInstance.id);
                             }
                             
                         };
+
+                        function ListItem(webrtcUserInstance, groupSceneitem) {
+                            let listItemInstance = this;
+                            this.webrtcUserInstance = webrtcUserInstance;
+                            this.participantInstance = webrtcUserInstance.participant;
+                            this.participantSources = [];
+                            this.sceneItems = {};
+                            this.listType = 'mainParticipantVideo';
+                            this.itemEl = null;
+                            this.visibilityIconEl = null;
+                            this.videoIconEl = null;
+                            this.audioIconEl = null;
+                            this.screenIconEl = null;
+                            this.sourcesContainerEl = null;
+                            // Visibility is a WebRTCUser param, so it is shared by every GroupSceneItem of this
+                            // WebRTC group, in this scene and in all other scenes. Hiding removes all of the
+                            // participant's sources (camera/avatar, screen) from the layout; see buildLayout.
+                            this.show = function () {
+                                webrtcUserInstance.setParam('visible', true);
+                            };
+                            this.hide = function () {
+                                webrtcUserInstance.setParam('visible', false);
+                            };
+                            this.switchVisibilityIcon = function (visibility) {
+                                if (visibility === true) {
+                                    this.visibilityIconEl.innerHTML = tool.icons.visible;
+                                } else if (visibility === false) {
+                                    this.visibilityIconEl.innerHTML = tool.icons.hidden;
+                                }
+                            };
+                            this.toggleVisibility = function () {
+                                if (webrtcUserInstance.params.visible) {
+                                    listItemInstance.hide();
+                                } else {
+                                    listItemInstance.show();
+                                }
+                            };
+                            // keep the icon in sync when the visibility is changed from another scene's list
+                            this.onUserParamChanged = function (e) {
+                                if (e.key === 'visible' && listItemInstance.visibilityIconEl) {
+                                    listItemInstance.switchVisibilityIcon(e.value);
+                                }
+                            };
+                            webrtcUserInstance.on('paramChanged', this.onUserParamChanged);
+                            this.toggleScreensharing = function () {
+                                let screensharingSources = listItemInstance.participantSources.filter(function (s) {
+                                    return s.sourceInstance.screenSharing ? true : false;
+                                });
+
+                                if (screensharingSources.length > 1) {
+                                    listItemInstance.screenIconEl.innerHTML = tool.icons.participantsEnabledScreenSource;
+                                    return;
+                                } else if (screensharingSources.length == 1) {
+                                    screensharingSources[0].toggleVisibility();
+
+                                    log('toggleScreensharing', screensharingSources[0].sourceInstance.active)
+                                    if (screensharingSources[0].sourceInstance.active) {
+                                        listItemInstance.screenIconEl.innerHTML = tool.icons.participantsEnabledScreenSource;
+                                    } else {
+                                        listItemInstance.screenIconEl.innerHTML = tool.icons.participantsDisabledScreenSource;
+                                    }
+                                }
+                            };
+                            this.toggleAudio = function () {
+                                if (!listItemInstance.participantInstance.audioIsMuted) {
+                                    listItemInstance.muteAudio();
+                                } else {
+                                    listItemInstance.unmuteAudio();
+                                }
+                            };
+                            this.muteAudio = function () {
+                                if (this.participantInstance.audioIsMuted == true) return;
+                                this.participantInstance.muteAudio();
+                                this.audioIconEl.innerHTML = tool.icons.participantsDisabledMic;
+                            };
+                            this.unmuteAudio = function () {
+                                if (this.participantInstance.audioIsMuted == false) return;
+                                this.participantInstance.unmuteAudio();
+                                this.audioIconEl.innerHTML = tool.icons.participantsEnabledMic;
+                            };
+                            this.remove = function () {
+                                log('ParticipantsList: ListItem: remove');
+
+                                this.webrtcUserInstance.eventDispatcher.off('paramChanged', this.onUserParamChanged);
+                                if (this.itemEl.parentNode != null) this.itemEl.parentNode.removeChild(this.itemEl);
+                                for (let e = _participantsList.length - 1; e >= 0; e--) {
+                                    if (_participantsList[e] == this) {
+                                        _participantsList.splice(e, 1);
+                                        break;
+                                    }
+                                }
+
+                            };
+                            Object.defineProperty(this, "sourceInstance", {
+                                get() {
+                                    for (let i in this.participantSources) {
+                                        if (!this.participantSources[i].sourceInstance.screenSharing) {
+                                            return this.participantSources[i].sourceInstance;
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
                         var sourceResizingEl = _allParticipantsListInstance.resizingElement = document.createElement('DIV');
                         sourceResizingEl.className = 'live-editor-canvas-preview-resizing';
                         //activeDialog.previewBoxEl.appendChild(sourceResizingEl);
@@ -1699,13 +1805,15 @@
                         function declareOrRefreshEventHandlers() {
                             var webrtcSignalingLib = tool.webrtcSignalingLib;
 
+                            tool.canvasComposer.on('sceneItemAdded', refreshList);
+
                             tool.eventDispatcher.on('beforeSwitchRoom', function (e) {
                                 declareOrRefreshEventHandlers();
                             });
 
                             webrtcSignalingLib.event.on('participantConnected', function (participant) {
                                 log('ParticipantsList: participantConnected', webrtcSignalingLib.id, participant);
-                                addParticipantItem(participant);
+                                //addParticipantItem(participant);
                             });
                             webrtcSignalingLib.event.on('participantDisconnected', function (participant) {
                                 log('ParticipantsList: participantDisconnected', webrtcSignalingLib.id, participant);
@@ -1782,129 +1890,37 @@
     
                         }
 
-                        function refreshList() {
+                        function refreshList(fromScratch) {
                             log('ParticipantsList: refreshList');
-                            if (_participantsListEl) _participantsListEl.innerHTML = '';
-                            _participantsList = [];
-            
-                            let roomParticipants = tool.webrtcSignalingLib.roomParticipants()
-                            addParticipantItem(tool.webrtcSignalingLib.localParticipant());
-                            for (var i in roomParticipants) {
-                                if (roomParticipants[i].isLocal) continue;
-                                addParticipantItem(roomParticipants[i]);
+                            if (fromScratch) {
+                                if (_participantsListEl) _participantsListEl.innerHTML = '';
+                                _participantsList = [];
+                            }
+
+                            for (let [key, webrtcUser] of groupSceneItem.source.webrtcUsers) {
+                                if(_participantsList.findIndex(function (p) { 
+                                    return p.participantInstance == webrtcUser.participant;
+                                }) != -1) continue;
+                                
+                                let listInstance = addParticipantItem(webrtcUser);
+                                _participantsList.push(listInstance);
+                            }
+
+                            //remvoe offline/disconnected users
+                            for (let i = _participantsList.length - 1; i >= 0; i--) {
+                                if(!groupSceneItem.source.webrtcUsers.has(_participantsList[i].participantInstance.sid)) {
+                                    _participantsList[i].remove()
+                                }
                             }
                         }
 
-                        function addParticipantItem(participantInstance) {
+                        function addParticipantItem(webrtcUserInstance) {
+                            let participantInstance = webrtcUserInstance.participant;
                             log('ParticipantsList: addParticipantItem', participantInstance);
-                            function ListItem(participantInstance) {
-                                let listItemInstance = this;
-                                this.participantInstance = participantInstance;
-                                this.participantSources = [];
-                                this.listType = 'mainParticipantVideo';
-                                this.itemEl = null;
-                                this.visibilityIconEl = null;
-                                this.videoIconEl = null;
-                                this.audioIconEl = null;
-                                this.screenIconEl = null;
-                                this.sourcesContainerEl = null;
-                                this.show = function () {
-                                    for(let s in listItemInstance.participantSources) {
-                                        if(listItemInstance.participantSources[s].sourceInstance.screenSharing) continue;
-                                        tool.canvasComposer.videoComposer.showSource(listItemInstance.participantSources[s].sourceInstance);
-                                        listItemInstance.switchVisibilityIcon(true);
-                                        break;
-                                    }
-                                };
-                                this.hide = function () {
-                                    for(let s in listItemInstance.participantSources) {
-                                        if(listItemInstance.participantSources[s].sourceInstance.screenSharing) continue;
-                                        tool.canvasComposer.videoComposer.hideSource(listItemInstance.participantSources[s].sourceInstance);
-                                        listItemInstance.switchVisibilityIcon(false);
-                                        break;
-                                    }
-                                };
-                                this.switchVisibilityIcon = function (visibility) {
-                                    if (visibility === true) {
-                                        this.visibilityIconEl.innerHTML = tool.icons.visible;
-                                    } else if (visibility === false) {
-                                        this.visibilityIconEl.innerHTML = tool.icons.hidden;
-                                    }
-                                };
-                                this.toggleVisibility = function () {
-                                    for (let s in listItemInstance.participantSources) {
-                                        if (listItemInstance.participantSources[s].sourceInstance.screenSharing) continue;
-                                        let sourceInstance = listItemInstance.participantSources[s].sourceInstance;
-
-                                        if (sourceInstance.active == true) {
-                                            listItemInstance.hide();
-                                        } else {
-                                            listItemInstance.show();
-                                        }
-                                        break;
-                                    }
-                                };
-                                this.toggleScreensharing = function() {
-                                    let screensharingSources = listItemInstance.participantSources.filter(function(s){
-                                        return s.sourceInstance.screenSharing ? true : false;
-                                    });
-
-                                    if(screensharingSources.length > 1) {
-                                        listItemInstance.screenIconEl.innerHTML = tool.icons.participantsEnabledScreenSource;
-                                        return;
-                                    } else if(screensharingSources.length == 1){
-                                        screensharingSources[0].toggleVisibility();
-
-                                        log('toggleScreensharing', screensharingSources[0].sourceInstance.active)
-                                        if(screensharingSources[0].sourceInstance.active) {
-                                            listItemInstance.screenIconEl.innerHTML = tool.icons.participantsEnabledScreenSource;
-                                        } else {
-                                            listItemInstance.screenIconEl.innerHTML = tool.icons.participantsDisabledScreenSource;
-                                        }
-                                    }
-                                };
-                                this.toggleAudio = function () {         
-                                    if (!listItemInstance.participantInstance.audioIsMuted) {
-                                        listItemInstance.muteAudio();
-                                    } else {
-                                        listItemInstance.unmuteAudio();
-                                    }
-                                };
-                                this.muteAudio = function () {
-                                    if (this.participantInstance.audioIsMuted == true) return;
-                                    this.participantInstance.muteAudio();
-                                    this.audioIconEl.innerHTML = tool.icons.participantsDisabledMic;
-                                };
-                                this.unmuteAudio = function () {
-                                    if (this.participantInstance.audioIsMuted == false) return;
-                                    this.participantInstance.unmuteAudio();
-                                    this.audioIconEl.innerHTML = tool.icons.participantsEnabledMic;
-                                };
-                                this.remove = function () {
-                                    log('ParticipantsList: ListItem: remove');
-
-                                    if (this.itemEl.parentNode != null) this.itemEl.parentNode.removeChild(this.itemEl);
-                                    for(let e = _participantsList.length - 1; e >= 0; e--) {
-                                        if(_participantsList[e].participantInstance == this) {
-                                            _participantsList.splice(e, 1);
-                                            break;
-                                        }
-                                    }
-            
-                                };
-                                Object.defineProperty(this, "sourceInstance", {
-                                    get() {
-                                      for(let i in this.participantSources) {
-                                        if(!this.participantSources[i].sourceInstance.screenSharing) {
-                                            return this.participantSources[i].sourceInstance;
-                                        }
-                                      }
-                                    }
-                                  });
-                            }
+                            
                             var userId = participantInstance.identity != null ? participantInstance.identity.split('\t')[0] : Q.Users.loggedInUser.id;
                             
-                            let listItemInstance = new ListItem(participantInstance);
+                            let listItemInstance = new ListItem(webrtcUserInstance, groupSceneItem);
 
                             let participantItemContainer = document.createElement('DIV');
                             participantItemContainer.className = 'live-editor-participants-item-con';
@@ -2046,28 +2062,26 @@
                             visibilityBtnIcon.innerHTML = tool.icons.visible;
                             visibilityBtnCon.appendChild(visibilityBtnIcon);
 
-                            _participantsListEl.appendChild(participantItemContainer);
+                            if(webrtcUserInstance.participant.isLocal) {
+                                 _participantsListEl.insertBefore(participantItemContainer, _participantsListEl.firstChild);
+                            } else {
+                                 _participantsListEl.appendChild(participantItemContainer);
+                            }
                 
                             listItemInstance.itemEl = participantItemContainer;
                             listItemInstance.visibilityIconEl = visibilityBtnIcon;
                             listItemInstance.audioIconEl = audioBtnIcon;
                             listItemInstance.sourcesContainerEl = participantSourcesCon;
                             listItemInstance.screenIconEl = screenBtnIcon;
-                            if(participantInstance.isLocal) {
-                                _participantsList.unshift(listItemInstance);
-                            } else {
-                                _participantsList.push(listItemInstance);
-                            }
 
                             visibilityBtnCon.addEventListener('click', function(){
                                 let sourceInstance = _allParticipantsListInstance.sourceInstance;
                                 if(sourceInstance != null) {
-                                    log('visibilityBtnCon change 1.1');
-                                    listItemInstance.toggleVisibility();                                
-                                } else {
-                                    log('visibilityBtnCon change 1.2');
-                                    addTeleconferenceSource();
                                     listItemInstance.toggleVisibility();
+                                } else {
+                                    //the WebRTC group is not in this scene yet: add it and make sure the participant is shown
+                                    addTeleconferenceSource();
+                                    listItemInstance.show();
                                 }
                             });
 
@@ -2119,6 +2133,8 @@
                             );
 
                             updateParticipantItem(participantInstance);
+
+                            return listItemInstance;
                         }
 
                         function removeParticipantItem(participant) {
@@ -2177,7 +2193,7 @@
                             if(!item) return;
                             
                             var participant = item.participantInstance;
-                            var webrtcSources = _allParticipantsListInstance.sourceInstance.source.getChildSources('webrtc');
+                            var webrtcSources = _allParticipantsListInstance.sceneItemInstance.getParticipantSceneItems(participant);
 
                             //remove inactive source
                             for(let i = item.participantSources.length - 1; i >= 0; i--) {
@@ -2199,7 +2215,9 @@
                             let numberOfScreensharings = 0;
                             //add new source to sources list under participant
                             for (let i in webrtcSources) {
-                                if(webrtcSources[i].participant == participant && webrtcSources[i].screenSharing) {
+
+                                item.sceneItems[webrtcSources[i].purpose] = webrtcSources[i];
+                                if(webrtcSources[i].screenSharing) {
                                     let sourceExists = item.participantSources.filter(function (source) {
                                         return source.sourceInstance == webrtcSources[i];
                                     })[0];
@@ -2207,7 +2225,6 @@
                                     numberOfScreensharings++;
                                     
                                     if(sourceExists) continue;
-
                                     let screensharingSourceCon = document.createElement('DIV');
                                     screensharingSourceCon.className = 'live-editor-participants-list-source';
                                     screensharingSourceCon.dataset.sourceId = webrtcSources[i].id;
@@ -2240,7 +2257,7 @@
 
                                     sourceVisibilityIcon.addEventListener('click', listInstance.toggleVisibility);
 
-                                } else if(webrtcSources[i].participant == participant) {
+                                } else {
                                     let sourceExists = item.participantSources.filter(function (source) {
                                         return source.sourceInstance == webrtcSources[i];
                                     })[0];
@@ -2252,20 +2269,7 @@
                                 }
                             }
 
-                            if(item.sourceInstance != null) {
-                                //log('ParticipantsList: updateParticipantItem: switchVisibilityIcon 1');
-                                if(item.sourceInstance.active) {
-                                    //log('ParticipantsList: updateParticipantItem: switchVisibilityIcon 1.1');
-                                    item.switchVisibilityIcon(true);
-                                } else {
-                                    //log('ParticipantsList: updateParticipantItem: switchVisibilityIcon 1.2');
-                                    item.switchVisibilityIcon(false);
-                                }
-                            } else {
-                                //log('ParticipantsList: updateParticipantItem: switchVisibilityIcon 2');
-
-                                item.switchVisibilityIcon(false);
-                            }
+                            item.switchVisibilityIcon(item.webrtcUserInstance.params.visible !== false);
 
                             if(!item.participantInstance.isLocal) {
                                 if (!item.screensharingsPopup) {
@@ -2471,10 +2475,10 @@
                     })
 
                     function syncList() {
-                        var sources = _scene.sceneInstance.sceneItems;
+                        var sceneItems = _scene.sceneInstance.sceneItems;
                         log('visual: syncList _scene', _scene);
                         log('visual: syncList _sourcesList', _sourcesList.length);
-                        log('visual: syncList sources', sources.length);
+                        log('visual: syncList sceneItems', sceneItems.length);
                         log('visual: syncList _id', _id);
                         for (let i = _sourcesList.length - 1; i >= 0; i--) {
                             log('visual: syncList _sourcesList', _sourcesList[i]);
@@ -2487,47 +2491,48 @@
                                 continue;
                             }
                             if(_sourcesList[i].listType == 'visual') {
-                                if(_sourcesList[i].sourceInstance.active === true) {
+                                if(_sourcesList[i].sceneItemInstance.active === true) {
                                     _sourcesList[i].switchVisibilityIcon(true);
-                                } else if(_sourcesList[i].sourceInstance.active === false) {
+                                } else if(_sourcesList[i].sceneItemInstance.active === false) {
                                     _sourcesList[i].switchVisibilityIcon(false);
                                 }
                             } else if(_sourcesList[i].listType == 'audio') {
-                                if(_sourcesList[i].sourceInstance.active === true) {
+                                if(_sourcesList[i].sceneItemInstance.active === true) {
                                     _sourcesList[i].switchAudioActivenessIcon(true);
-                                } else if(_sourcesList[i].sourceInstance.active === false) {
+                                } else if(_sourcesList[i].sceneItemInstance.active === false) {
                                     _sourcesList[i].switchAudioActivenessIcon(false);
                                 }
                             }
                         }
 
-                        for (let s in sources) {
-                            if(sources[s].source.sourceType == 'webrtcrect' || sources[s].source.sourceType == 'webrtctext') continue;
+                        for (let s in sceneItems) {
+                            if(sceneItems[s].source.sourceType == 'webrtcrect' || sceneItems[s].source.sourceType == 'webrtctext') continue;
                             let newSource = true;
                             for (let i in _sourcesList) {
-                                if(sources[s] == _sourcesList[i].sourceInstance) {
+                                if(sceneItems[s] == _sourcesList[i].sceneItemInstance) {
                                     newSource = false;
                                     break;
                                 }
                             }
 
                             if(newSource) {
-                                if ((sources[s].source.sourceType == 'group' && sources[s].groupType == 'webrtc') || sources[s].source.sourceType == 'webrtc') {
-                                    if(sources[s].source.sourceType == 'webrtc') {
+                                if ((sceneItems[s].source.sourceType == 'group' && sceneItems[s].groupType == 'webrtc') || sceneItems[s].source.sourceType == 'webrtc') {
+                                    if(sceneItems[s].source.sourceType == 'webrtc') {
                                         //do not show webrtc sources as a separate soruces as it will be shown in ParticipantsList below
                                         continue;
                                     }
                                     
-                                    let participantsList = new ParticipantsList(sources[s]);
+                                    let participantsList = new ParticipantsList(sceneItems[s]);
                                     
                                     addItem(participantsList.getWebrtcGroupListItem());
-                                } else if (sources[s].source.sourceType == 'video' || sources[s].source.sourceType == 'videoInput' || sources[s].source.sourceType == 'image') {
-                                    var listItem = new VisualListItem(sources[s]);
-                                    listItem.sourceInstance = sources[s];
+                                } else if (sceneItems[s].source.sourceType == 'video' || sceneItems[s].source.sourceType == 'videoInput' || sceneItems[s].source.sourceType == 'image') {
+                                    var listItem = new VisualListItem(sceneItems[s]);
+                                    listItem.sceneItemInstance = sceneItems[s];
+                                    listItem.sourceInstance = sceneItems[s].source;
                                     log('visual: syncList add', listItem);
-                                    if (sources[s].active === true) {
+                                    if (sceneItems[s].active === true) {
                                         listItem.switchVisibilityIcon(true);
-                                    } else if (sources[s].active === false) {
+                                    } else if (sceneItems[s].active === false) {
                                         listItem.switchVisibilityIcon(false);
                                     }
 
@@ -2561,12 +2566,12 @@
                                     );
                                     
                                     addItem(listItem);
-                                } else if ((sources[s].source.sourceType == 'group' && sources[s].groupType == 'webrtcaudio') || sources[s].source.sourceType == 'webrtcaudio' || sources[s].source.sourceType == 'audio' || sources[s].source.sourceType == 'audioInput') {
-                                    var listItem = new AudioListItem(sources[s]);
-                                    log('audio: syncList add', listItem, listItem.sourceInstance);
-                                    if (sources[s].active === true) {
+                                } else if ((sceneItems[s].source.sourceType == 'group' && sceneItems[s].groupType == 'webrtcaudio') || sceneItems[s].source.sourceType == 'webrtcaudio' || sceneItems[s].source.sourceType == 'audio' || sceneItems[s].source.sourceType == 'audioInput') {
+                                    var listItem = new AudioListItem(sceneItems[s]);
+                                    log('audio: syncList add', listItem);
+                                    if (sceneItems[s].active === true) {
                                         listItem.switchAudioActivenessIcon(true);
-                                    } else if (sources[s].active === false) {
+                                    } else if (sceneItems[s].active === false) {
                                         listItem.switchAudioActivenessIcon(false);
                                     }
                                     addItem(listItem);
@@ -2579,25 +2584,25 @@
                     }
 
                     function sortList(type) {
-                        var listArr, listEl, sources;
+                        var listArr, listEl, sceneItems;
 
                         if(type == 'visual') {
                             listArr = _sourcesList;
                             listEl = _visualSourcesListEl;
-                            sources = scenesInterface.getActive().sceneInstance.sources;
+                            sceneItems = scenesInterface.getActive().sceneInstance.sceneItems;
                         } else {
-                            listArr = _audioList;
+                            /* listArr = _audioList;
                             listEl = _audioSourcesListEl;
-                            sources = scenesInterface.getActive().sceneInstance.audioSources;
+                            sources = scenesInterface.getActive().sceneInstance.audioSources; */
                         }
-                        log('sortList: sources', type, sources, listArr);
+                        log('sortList: sceneItems', type, sceneItems, listArr);
 
-                        if(sources.length !== listArr.length) {
+                        if(sceneItems.length !== listArr.length) {
                             return;
                         }
 
                         listArr.sort((a, b) => {
-                            return sources.findIndex(p => p === a.sourceInstance) - sources.findIndex(p => p === b.sourceInstance);
+                            return sceneItems.findIndex(p => p === a.sceneItemInstance) - sceneItems.findIndex(p => p === b.sceneItemInstance);
                         });
 
                         log('sortList: listArr', listArr.map(el => {
@@ -2608,21 +2613,6 @@
                         //listEl.innerHTML == '';
                         for (let e = 0; e < listArr.length; e++) {
                             listEl.appendChild(listArr[e].itemEl)
-                        }
-                        for(let i in listArr) {
-                            log('source level for', i)
-                            log('source level parentGroup', listArr[i].sourceInstance.parentGroup)
-
-                            let level = 0;
-                            let currentListItem = listArr[i].sourceInstance.parentGroup;
-                            while (currentListItem) {
-                                log('source level for f', currentListItem,  listArr[i].sourceInstance)
-
-                                currentListItem = currentListItem.parentGroup ? currentListItem.parentGroup.parentGroup : null;
-                                level++;
-                            }
-                            if(level != 0) listArr[i].itemEl.style.paddingLeft = 20*level + 'px';
-                            log('source level', level)
                         }
                     }
 
@@ -2831,14 +2821,15 @@
 
                     async function addTeleconferenceSource(name) {
                         log('addTeleconferenceSource START');
-                        var webrtcGroup = await tool.canvasComposer.addSceneItem({
+                        var webrtcSceneItem = await tool.canvasComposer.addSceneItem(tool.webrtcGroupSource ? tool.webrtcGroupSource : {
                             sourceType: 'webrtcGroup',
                             title: name ? name : 'Participants'
                         }, { scene: _scene.sceneInstance }); // this scene, not necessarily the one on canvas
 
-                        //webrtcGroup.currentLayout = _layoutsListSelect.value;
-                        tool.canvasComposer.videoComposer.updateWebRTCLayout(webrtcGroup, _layoutsListSelect.value, null);
+                        tool.canvasComposer.videoComposer.applyLayout(webrtcSceneItem, _layoutsListSelect.value, null);
 
+                        if(!tool.webrtcGroupSource) tool.webrtcGroupSource = webrtcSceneItem.source;
+                        return webrtcSceneItem;
                     }
 
                     function addAudioSource(e) {
@@ -2904,7 +2895,11 @@
                         }
 
                         _eventDispatcher.dispatch('sourceSelected', _selectedSource);
-                        if(!_selectedSource.sourceInstance) return;
+                        if(_selectedSource.listType == 'mainParticipantVideo') {
+                            optionsColumn.update();
+                            return;
+                        }
+                        if(!_selectedSource.sceneItemInstance) return;
                         log('selectSource _selectedSource', _selectedSource)
 
                         var left = 0, top = 0;
@@ -2922,8 +2917,8 @@
                             sourceItem.resizingElementTool.events.removeAllHandlers('moving');
                             sourceItem.resizingElementTool.events.removeAllHandlers('resizing');
                         }
-                        if(_selectedSource.sourceInstance.source.sourceType == 'group' && _selectedSource.sourceInstance.source.groupType == 'webrtc') {
-                            var groupRect = _selectedSource.sourceInstance.rect;
+                        if(_selectedSource.sourceInstance.sourceType == 'group' && _selectedSource.sourceInstance.groupType == 'webrtc') {
+                            var groupRect = _selectedSource.sceneItemInstance.rect;
                             log('selectSource if1')
 
                             //sourceItem.resizingElement.style.display = 'block';
@@ -2942,29 +2937,29 @@
                             sourceItem.resizingElementTool.events.on('moving', function (e) {
                                 let leftPos = (e.x - left);
                                 let topPos = (e.y - top);
-                                _selectedSource.sourceInstance.rect.x = leftPos * timesBigger;
-                                _selectedSource.sourceInstance.rect.y = topPos * timesBigger;
+                                _selectedSource.sceneItemInstance.rect.x = leftPos * timesBigger;
+                                _selectedSource.sceneItemInstance.rect.y = topPos * timesBigger;
                             });
 
                             sourceItem.resizingElementTool.events.on('resizing', function (e) {
                                 let leftPos = (e.x - left);
                                 let topPos = (e.y - top);
                                 if (e.width != null) {
-                                    _selectedSource.sourceInstance.rect.width = e.width * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.width = e.width * timesBigger;
                                 }
                                 if (e.height != null) {
-                                    _selectedSource.sourceInstance.rect.height = e.height * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.height = e.height * timesBigger;
                                 }
                                 if (e.x != null) {
-                                    _selectedSource.sourceInstance.rect.x = leftPos * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.x = leftPos * timesBigger;
                                 }
                                 if (e.y != null) {
-                                    _selectedSource.sourceInstance.rect.y = topPos * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.y = topPos * timesBigger;
                                 }
                             });
-                        } else if(_selectedSource.sourceInstance.source.sourceType == 'webrtc') {  
+                        } else if(_selectedSource.sourceInstance.sourceType == 'webrtc') {  
                             log('SELECT WEBRTC', sourceItem)
-                            var sourceRect = _selectedSource.sourceInstance.rect;
+                            var sourceRect = _selectedSource.sceneItemInstance.rect;
                             log('SELECT WEBRTC sourceRect', sourceRect)
 
                             let scaledWidth = sourceRect.width / timesBigger;
@@ -2983,22 +2978,22 @@
                             sourceItem.resizingElement.style.border = '1px solid red';
                             sourceItem.resizingElement.style.boxSizing = 'border-box';
                             //hideResizingElement();
-                        } else if(_selectedSource.sourceInstance.source.sourceType == 'image' || _selectedSource.sourceInstance.source.sourceType == 'video' || _selectedSource.sourceInstance.source.sourceType == 'videoInput' || _selectedSource.sourceInstance.source.sourceType == 'reactions') {
+                        } else if(_selectedSource.sourceInstance.sourceType == 'image' || _selectedSource.sourceInstance.sourceType == 'video' || _selectedSource.sourceInstance.sourceType == 'videoInput' || _selectedSource.sourceInstance.sourceType == 'reactions') {
                             log('selectSource if2')
                             //showResizingElement();
-                            var sourceRect = _selectedSource.sourceInstance.rect;
+                            var sourceRect = _selectedSource.sceneItemInstance.rect;
                             log('selectSource sourceRect', sourceRect)
                             log('selectSource sourceRect 1', sourceRect.width,  sourceRect.height,  sourceRect.x,  sourceRect.y)
                             
-                            if (_selectedSource.sourceInstance.source.sourceType == 'image' && !sourceItem.resizingElementTool.state.keepRatioBasedOnElement) {
+                            if (_selectedSource.sourceInstance.sourceType == 'image' && !sourceItem.resizingElementTool.state.keepRatioBasedOnElement) {
                                 sourceItem.resizingElementTool.state.keepRatioBasedOnElement = {
-                                    width: _selectedSource.sourceInstance.source.imageInstance.naturalWidth,
-                                    height: _selectedSource.sourceInstance.source.imageInstance.naturalHeight
+                                    width: _selectedSource.sourceInstance.imageInstance.naturalWidth,
+                                    height: _selectedSource.sourceInstance.imageInstance.naturalHeight
                                 };
                             } else if (_selectedSource.sourceInstance.sourceType == 'video' && !sourceItem.resizingElementTool.state.keepRatioBasedOnElement) {
                                 sourceItem.resizingElementTool.state.keepRatioBasedOnElement = {
-                                    width: _selectedSource.sourceInstance.source.videoInstance.videoWidth,
-                                    height: _selectedSource.sourceInstance.source.videoInstance.videoHeight
+                                    width: _selectedSource.sourceInstance.videoInstance.videoWidth,
+                                    height: _selectedSource.sourceInstance.videoInstance.videoHeight
                                 };
                             }
 
@@ -3019,28 +3014,28 @@
                             sourceItem.resizingElementTool.events.on('moving', function (e) {
                                 let leftPos = (e.x - left);
                                 let topPos = (e.y - top);
-                                _selectedSource.sourceInstance.rect.x = leftPos * timesBigger;
-                                _selectedSource.sourceInstance.rect.y = topPos * timesBigger;
+                                _selectedSource.sceneItemInstance.rect.x = leftPos * timesBigger;
+                                _selectedSource.sceneItemInstance.rect.y = topPos * timesBigger;
                             });
 
                             sourceItem.resizingElementTool.events.on('resizing', function (e) {
                                 let leftPos = (e.x - left);
                                 let topPos = (e.y - top);
                                 if (e.width != null) {
-                                    _selectedSource.sourceInstance.rect.width = e.width * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.width = e.width * timesBigger;
                                 }
                                 if (e.height != null) {
-                                    _selectedSource.sourceInstance.rect.height = e.height * timesBigger;              
+                                    _selectedSource.sceneItemInstance.rect.height = e.height * timesBigger;              
                                 }
                                 if (e.x != null) {
-                                    _selectedSource.sourceInstance.rect.x = leftPos * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.x = leftPos * timesBigger;
                                 }
                                 if (e.y != null) {
-                                    _selectedSource.sourceInstance.rect.y = topPos * timesBigger;
+                                    _selectedSource.sceneItemInstance.rect.y = topPos * timesBigger;
                                 }
 
-                                _selectedSource.sourceInstance.rect.currentWidth = e.originalWidth / _selectedSource.sourceInstance.rect._width;
-                                //_selectedSource.sourceInstance.rect.currentHeight = _selectedSource.sourceInstance.rect._height;
+                                _selectedSource.sceneItemInstance.rect.currentWidth = e.originalWidth / _selectedSource.sceneItemInstance.rect._width;
+                                //_selectedSource.sceneItemInstance.rect.currentHeight = _selectedSource.sceneItemInstance.rect._height;
 
                             });
         
@@ -3671,7 +3666,7 @@
                         listContainer.appendChild(listSelect);
                         listSelect.addEventListener('change', function (e) {                            
                             if(e instanceof Event) {
-                                selectLayout(e.target.value);
+                                selectLayout(e.target.value, { selectedManually: true });
                                 _autoSwitchToScreensharingLayoutAndBack = false;
                             }
                         });
@@ -3762,19 +3757,21 @@
                         return _layoutsListSelect.value;
                     }
 
-                    function selectLayout(layoutKey, byHotKeys) {
+                    function selectLayout(layoutKey, options = {}) {
                         log('selectLayout START', layoutKey)
-
-                        let webrtcGroups = getWebrtcGroupListItems();
-                       
+                                               
                         _selectedLayout = layoutKey;
 
-                        for(let g in webrtcGroups) {
-                            tool.canvasComposer.videoComposer.updateWebRTCLayout(webrtcGroups[g].sourceInstance, layoutKey);
+                        if(tool.webrtcGroupSource) {
+                            tool.canvasComposer.videoComposer.updateWebRTCLayout(tool.webrtcGroupSource, layoutKey, 300);
                         }
 
-                        if(byHotKeys) {
-                            _layoutsListCustomSelect.value = layoutKey;
+                        if(options.byHotKeys) {
+                            _layoutsListCustomSelect.selectOption(layoutKey, true);
+                        }
+
+                        if(options.selectedManually) {
+                            sceneListItem.layoutChanged = layoutKey;
                         }
                     }
 
@@ -3785,7 +3782,7 @@
                     function getWebrtcGroupListItems() {
                         let webrtcGroups = [];
                         for (let i in _sourcesList) {
-                            if(_sourcesList[i] && _sourcesList[i].sourceInstance && _sourcesList[i].sourceInstance.source.sourceType == 'group' && _sourcesList[i].sourceInstance.source.groupType == 'webrtc') {
+                            if(_sourcesList[i] && _sourcesList[i].sceneItemInstance && _sourcesList[i].sceneItemInstance.source.sourceType == 'group' && _sourcesList[i].sceneItemInstance.source.groupType == 'webrtc') {
                                 webrtcGroups.push(_sourcesList[i]);
                             }
                         }
@@ -5806,7 +5803,7 @@
                         }
                     }())
 
-                    var webrtcParticipantOptions = (function (source) {
+                    var webrtcParticipantOptions = (function () {
                         var _dialogEl = null;
                         var _optionsTabs = null;
                         var _dialogBody = null;
@@ -5815,11 +5812,21 @@
                         var _selectedSource = null;
                         var _generatedDialogs = [];
 
+                        /*
+                         * Options of one videoconference participant (_selectedSource is a ParticipantsList ListItem).
+                         * - displayVideo / flip: settings of the participant's camera source (WebRTCUser.sources.camera)
+                         * - showName / showBorder / name / caption / colors: WebRTCUser.params, shared by every scene
+                         *   that renders this WebRTC group. The overlay is drawn over the camera if it is on the canvas,
+                         *   else over the avatar (audio source), else over the screen share (see drawParticipantOverlay).
+                         */
                         function createParamsList() {
+                            var webrtcUser = _selectedSource.webrtcUserInstance;
+                            var cameraSource = webrtcUser.sources.camera;
+                            var userParams = webrtcUser.params;
+                            log('createParamsList', webrtcUser);
 
-                            log('createParamsList', _selectedSource.sourceInstance)
                             for(let d in _generatedDialogs) {
-                                if(_generatedDialogs[d].source == _selectedSource) {
+                                if(_generatedDialogs[d].webrtcUser == webrtcUser) {
                                     return _generatedDialogs[d].dialog;
                                 }
                             }
@@ -5827,7 +5834,6 @@
                             var dialogBodyInner = document.createElement('DIV');
                             dialogBodyInner.className = 'live-editor-options-body-inner live-editor-options-params-body';
 
-                            //size
                             var descriptionCon = document.createElement('DIV');
                             descriptionCon.className = 'live-editor-options-params-webrtc-desc';
 
@@ -5835,52 +5841,47 @@
                             descriptionInner.className = 'live-editor-options-params-webrtc-desc-inner';
                             descriptionCon.appendChild(descriptionInner);
 
+                            //how the camera is fitted into its rectangle
                             var displayVideoCon = document.createElement('DIV');
                             var displayVideoTitle = document.createElement('DIV');
                             displayVideoTitle.innerHTML = "Display video:";
                             displayVideoCon.appendChild(displayVideoTitle);
+                            var displayVideoName = 'displayVideo_' + webrtcUser.id;
                             var coverFit = document.createElement('INPUT');
                             coverFit.type = 'radio';
-                            coverFit.id = 'coverFit';
-                            coverFit.name = 'displayVideo';
+                            coverFit.name = displayVideoName;
                             coverFit.value = 'cover';
-                            coverFit.checked = _selectedSource.sourceInstance.params.displayVideo == 'cover' ? true : false;
                             var coverFitLabel = document.createElement('Label');
                             coverFitLabel.appendChild(coverFit);
                             coverFitLabel.appendChild(document.createTextNode("Cover"));
                             displayVideoCon.appendChild(coverFitLabel);
-                            
+
                             var containFit = document.createElement('INPUT');
                             containFit.type = 'radio';
-                            containFit.id = 'containFit';
-                            containFit.name = 'displayVideo';
+                            containFit.name = displayVideoName;
                             containFit.value = 'contain';
-                            containFit.checked = _selectedSource.sourceInstance.params.displayVideo == 'contain' ? true : false;
                             var containFitLabel = document.createElement('Label');
                             containFitLabel.appendChild(containFit);
                             containFitLabel.appendChild(document.createTextNode("Contain"));
                             displayVideoCon.appendChild(containFitLabel);
-
                             dialogBodyInner.appendChild(displayVideoCon);
 
+                            //mirror the camera
                             var showFlippedCon = document.createElement('DIV');
                             var showFlipped = document.createElement('INPUT');
                             showFlipped.type = 'checkbox';
-                            showFlipped.id = 'showFlipped';
                             showFlipped.name = 'showFlipped';
-                            showFlipped.checked = _selectedSource.sourceInstance.params.flip ? true : false;
                             var showFlippedLabel = document.createElement('Label');
                             showFlippedLabel.appendChild(showFlipped);
                             showFlippedLabel.appendChild(document.createTextNode("Flip"));
                             showFlippedCon.appendChild(showFlippedLabel);
                             dialogBodyInner.appendChild(showFlippedCon);
 
+                            //name overlay
                             var showNameCon = document.createElement('DIV');
                             var showName = document.createElement('INPUT');
                             showName.type = 'checkbox';
-                            showName.id = 'showNames';
                             showName.name = 'showNames';
-                            showName.checked = false;
                             var showNameLabel = document.createElement('Label');
                             showNameLabel.appendChild(showName);
                             showNameLabel.appendChild(document.createTextNode("Show participants' name"));
@@ -5895,15 +5896,13 @@
                             descNameCon.appendChild(nameText);
                             var nameInput = document.createElement('INPUT');
                             nameInput.type = 'text';
-                            nameInput.value = _selectedSource.sourceInstance.participant.username;
                             descNameCon.appendChild(nameInput);
 
+                            //border
                             var showBorderCon = document.createElement('DIV');
                             var showBorder = document.createElement('INPUT');
                             showBorder.type = 'checkbox';
-                            showBorder.id = 'showBorder';
                             showBorder.name = 'showBorder';
-                            showBorder.checked = false;
                             var ShowBorderLabel = document.createElement('Label');
                             ShowBorderLabel.appendChild(showBorder);
                             ShowBorderLabel.appendChild(document.createTextNode("Show borders"));
@@ -5918,17 +5917,15 @@
                             descCaptionCon.appendChild(captionText);
                             var captionInput = document.createElement('INPUT');
                             captionInput.type = 'text';
-                            captionInput.value = _selectedSource.sourceInstance.caption;
                             descCaptionCon.appendChild(captionInput);
                             dialogBodyInner.appendChild(descriptionCon);
 
+                            //label background (also the border color)
                             var bgColorCon = document.createElement('DIV');
                             bgColorCon.className = 'live-editor-options-params-captionbg'
                             var bgColorInput = document.createElement('INPUT');
                             bgColorInput.type = 'color';
-                            bgColorInput.id = 'captionBgColor';
                             bgColorInput.name = 'captionBgColor';
-                            bgColorInput.value = _selectedSource.sourceInstance.params.captionBgColor;
                             var removeBg = document.createElement('DIV');
                             removeBg.className = 'live-editor-options-params-captionbg-rem'
                             removeBg.innerHTML = '&#10060;'
@@ -5936,17 +5933,12 @@
                             bgColorCon.appendChild(bgColorInput);
                             bgColorCon.appendChild(removeBg);
                             dialogBodyInner.appendChild(bgColorCon);
-                            bgColorInput.addEventListener('input', function () {
-                                _selectedSource.sourceInstance.params.captionBgColor = bgColorInput.value;
-                            })
 
                             var fontColorCon = document.createElement('DIV');
                             fontColorCon.className = 'live-editor-options-params-font-color'
                             var fontColorInput = document.createElement('INPUT');
                             fontColorInput.type = 'color';
-                            fontColorInput.id = 'captionFontColor';
                             fontColorInput.name = 'captionFontColor';
-                            fontColorInput.value = _selectedSource.sourceInstance.params.captionFontColor;
                             var removeColor = document.createElement('DIV');
                             removeColor.className = 'live-editor-options-params-font-color-rem'
                             removeColor.innerHTML = '&#10060;'
@@ -5955,68 +5947,84 @@
                             fontColorCon.appendChild(removeColor);
                             dialogBodyInner.appendChild(fontColorCon);
 
-
                             dialogBodyInner.appendChild(createBgFiltersParams());
 
                             _layoutParamsEl = dialogBodyInner;
 
-                            function displayVideoHandler() {
-                               let checkedValue = coverFit.checked ? 'cover' : 'contain';
-                               _selectedSource.sourceInstance.params.displayVideo = checkedValue;
+                            //<input type=color> only accepts #rrggbb; a removed (transparent) color keeps the last picked one in the input
+                            function toColorInputValue(color, fallback) {
+                                return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
                             }
 
-                            coverFit.addEventListener('click', displayVideoHandler);
-                            containFit.addEventListener('click', displayVideoHandler);
+                            //fill the controls from the current settings (the dialog is cached, so this also runs on param changes)
+                            function syncControls() {
+                                var cameraParams = cameraSource ? cameraSource.params : {};
+                                coverFit.checked = cameraParams.displayVideo != 'contain';
+                                containFit.checked = cameraParams.displayVideo == 'contain';
+                                showFlipped.checked = cameraParams.flip ? true : false;
+                                showName.checked = userParams.showName ? true : false;
+                                showBorder.checked = userParams.showBorder ? true : false;
+                                if (document.activeElement != nameInput) nameInput.value = userParams.name || '';
+                                if (document.activeElement != captionInput) captionInput.value = userParams.caption || '';
+                                bgColorInput.value = toColorInputValue(userParams.bgColor, bgColorInput.value || '#26A553');
+                                fontColorInput.value = toColorInputValue(userParams.fontColor, fontColorInput.value || '#FFFFFF');
+                            }
+                            syncControls();
+                            webrtcUser.on('paramChanged', syncControls);
+
+                            //camera source settings
+                            function displayVideoHandler() {
+                                if (!cameraSource) return;
+                                cameraSource.params.displayVideo = containFit.checked ? 'contain' : 'cover';
+                            }
+                            coverFit.addEventListener('change', displayVideoHandler);
+                            containFit.addEventListener('change', displayVideoHandler);
 
                             showFlipped.addEventListener('change', function () {
-                                if( showFlipped.checked) {
-                                    _selectedSource.sourceInstance.params.flip = true;
-                                } else {
-                                    _selectedSource.sourceInstance.params.flip = false;
-                                }
-                            })
+                                if (!cameraSource) return;
+                                cameraSource.params.flip = showFlipped.checked;
+                            });
 
+                            //shared overlay settings
                             showName.addEventListener('change', function () {
-                                if( showName.checked) {
-                                    tool.canvasComposer.videoComposer.displayName(_selectedSource.sourceInstance);
-                                } else {
-                                    tool.canvasComposer.videoComposer.hideName(_selectedSource.sourceInstance);
-
-                                }
-                            })
+                                webrtcUser.setParam('showName', showName.checked);
+                            });
                             showBorder.addEventListener('change', function () {
-                                if( showBorder.checked) {
-                                    tool.canvasComposer.videoComposer.displayBorder(_selectedSource.sourceInstance);
-                                } else {
-                                    tool.canvasComposer.videoComposer.hideBorder(_selectedSource.sourceInstance);
-
+                                webrtcUser.setParam('showBorder', showBorder.checked);
+                            });
+                            nameInput.addEventListener('change', function () {
+                                var value = nameInput.value.trim();
+                                if (value === '') {
+                                    //cleared: go back to the participant's own name
+                                    webrtcUser.nameEditedByUser = false;
+                                    webrtcUser.setParam('name', webrtcUser.participant.username || '');
+                                    nameInput.value = webrtcUser.params.name;
+                                    return;
                                 }
-                            })
-                            nameInput.addEventListener('blur', function () {
-                                _selectedSource.sourceInstance.name = nameInput.value.toUpperCase();
-                                _selectedSource.sourceInstance.nameEditedByUser = true;
-                            })
-                            captionInput.addEventListener('blur', function () {
-                                _selectedSource.sourceInstance.caption = captionInput.value;
-                                _selectedSource.sourceInstance.captionEditedByUser = true;
-
-                            })
+                                webrtcUser.nameEditedByUser = true;
+                                webrtcUser.setParam('name', value);
+                            });
+                            captionInput.addEventListener('change', function () {
+                                webrtcUser.captionEditedByUser = true;
+                                webrtcUser.setParam('caption', captionInput.value);
+                            });
+                            bgColorInput.addEventListener('input', function () {
+                                webrtcUser.setParam('bgColor', bgColorInput.value);
+                            });
                             fontColorInput.addEventListener('input', function () {
-                                _selectedSource.sourceInstance.params.captionFontColor = fontColorInput.value;
-                            })
-
-                            removeColor.addEventListener('click', function () {
-                                _selectedSource.sourceInstance.params.captionFontColor = fontColorInput.value = 'rgba(0, 0, 0, 0)';
-                            })
-
+                                webrtcUser.setParam('fontColor', fontColorInput.value);
+                            });
                             removeBg.addEventListener('click', function () {
-                                _selectedSource.sourceInstance.params.captionBgColor = bgColorInput.value = 'rgba(0, 0, 0, 0)';
-                            })
+                                webrtcUser.setParam('bgColor', 'rgba(0, 0, 0, 0)');
+                            });
+                            removeColor.addEventListener('click', function () {
+                                webrtcUser.setParam('fontColor', 'rgba(0, 0, 0, 0)');
+                            });
 
                             _generatedDialogs.push({
-                                source: _selectedSource,
-                                dialog:  dialogBodyInner
-                            })
+                                webrtcUser: webrtcUser,
+                                dialog: dialogBodyInner
+                            });
                             return dialogBodyInner;
                         }
 
@@ -6315,7 +6323,7 @@
                         declareOrRefreshEventHandlers();
 
                         function addLocalBackgroundFilter(filterName, source, params = {}) {
-                            let participant =  source.sourceInstance.participant;
+                            let participant =  source.participantInstance;
                             if(participant.livestreamFilters == null) {
                                 participant.livestreamFilters = [];
                             }
@@ -6339,7 +6347,7 @@
                         }
 
                         function removeLocalBackgroundFilter(filterName, source) {
-                            let participant =  source.sourceInstance.participant;
+                            let participant =  source.participantInstance;
                             //there can be only one per video virtualBg filter
                             for (let i in participant.livestreamFilters) {
                                 if (participant.livestreamFilters[i].name == filterName) {
@@ -7131,22 +7139,20 @@
 
                         if(selectedSource && selectedSource.isOverlay) return;
 
-                        if (selectedSource != null) {
+                        if (selectedSource != null && selectedSource.listType != 'mainParticipantVideo') {
                             let sceneIsInactive = true;
-                            let activeSceneSources = activeScene.sceneInstance.sources;
+                            let activeSceneSources = activeScene.sceneInstance.sceneItems;
                             for (let i in activeSceneSources) {
                                 if (activeSceneSources[i] == selectedSource.sourceInstance) {
                                     sceneIsInactive = false;
                                     break;
                                 }    
-                                if(activeSceneSources[i].sourceType == 'group') {
-                                    for (let s in activeSceneSources[i].sources) {
-                                        if (activeSceneSources[i].sources[s] == selectedSource.sourceInstance) {
-                                            sceneIsInactive = false;
-                                            break;
-                                        }                           
+                                /* if(activeSceneSources[i].source.sourceType == 'group' && activeSceneSources[i].source.groupType == 'webrtc') {
+                                    if (activeSceneSources[i].items.has(selectedSource.sourceInstance.key)) {
+                                        sceneIsInactive = false;
+                                        break;
                                     }
-                                }                            
+                                }   */                          
                             }
                             if(sceneIsInactive) {
                                 optionsColumn.hideActiveView();
@@ -7155,12 +7161,11 @@
                             }
                         }
 
-                        if(selectedSource && selectedSource.listType != 'audio' && selectedSource.sourceInstance.sourceType == 'group' && selectedSource.sourceInstance.groupType == 'webrtc') {
+                        if(selectedSource && selectedSource.listType == 'mainParticipantVideo') {
+                            optionsColumn.webrtcParticipantOptions.show(selectedSource);
+                        } else if(selectedSource && selectedSource.listType != 'audio' && selectedSource.sourceInstance.sourceType == 'group' && selectedSource.sourceInstance.groupType == 'webrtc') {
                             log('optionsColumn.update 1');
                             optionsColumn.canvasLayoutOptions.show(selectedSource);
-                        } else if(selectedSource && selectedSource.listType != 'audio' && selectedSource.sourceInstance.sourceType == 'webrtc') {
-                            log('optionsColumn.update 2');
-                            optionsColumn.webrtcParticipantOptions.show(selectedSource);
                         } else if(selectedSource && selectedSource.sourceInstance.sourceType == 'image') {
                             log('optionsColumn.update 3');
                             optionsColumn.imageSourceOptions.show(selectedSource);
@@ -8146,7 +8151,7 @@
                             if (originalSelect.options[i].selected == true) {
                                 for(let c in selectInstance.optionsList) {
                                     if (originalSelect.options[i].value == selectInstance.optionsList[c].value) {
-                                        selectInstance.selectOption(selectInstance.optionsList[c].customOptionEl);
+                                        selectInstance.selectOption(selectInstance.optionsList[c].customOptionEl, true);
                                     }
                                 }
                                 break;
@@ -8183,34 +8188,38 @@
                         }
                       });
 
-                    this.selectOption = function (customOptionEl) {
-                        log('select selectoption', customOptionEl, selectInstance.originalSelect.options.length)
+                    this.selectOption = function (customOptionEl, doNotFireChangeEvent) {
+                        console.log('select selectoption', customOptionEl, selectInstance.originalSelect.options.length)
                         /*when an item is clicked, update the original select box,
                         and the selected item:*/
+                        if (selectInstance.optionsList.length === 0) return;
+
                         let originalSelect = selectInstance.originalSelect;
                         let optionsNumber = originalSelect.options.length;
                         for (let i = 0; i < optionsNumber; i++) {
-                            if (originalSelect.options[i].value == customOptionEl.dataset.selectValue) {
+                            if ((!(customOptionEl instanceof HTMLElement) && originalSelect.options[i].value === customOptionEl) || (customOptionEl instanceof HTMLElement && originalSelect.options[i].value == customOptionEl.dataset.selectValue)) {
+
                                 let optionInstance = null;
-                                for(let c in selectInstance.optionsList) {
+                                for (let c in selectInstance.optionsList) {
+
                                     if (originalSelect.options[i].value == selectInstance.optionsList[c].value) {
                                         optionInstance = selectInstance.optionsList[c];
                                     }
                                 }
-                                //originalSelect.selectedIndex = i;
-                                log('select selectoption set value', originalSelect.options[i].value, originalSelect.value)
+                                console.log('change BEFORE', originalSelect.selectedIndex, originalSelect.value)
 
-                                originalSelect.value = originalSelect.options[i].value;
-                                log('select selectoption set value', originalSelect.value)
+                                originalSelect.selectedIndex = i;
                                 selectInstance.selectedOption = optionInstance;
-                                originalSelect.dispatchEvent(new CustomEvent('change'));
+                                if (!doNotFireChangeEvent) originalSelect.dispatchEvent(new Event('change'));
+                                console.log('change AFTER', originalSelect.selectedIndex, originalSelect.value)
                                 selectInstance.customSelectedEl.innerHTML = originalSelect.options[i].innerHTML;
+
                                 let currentlySelectedOptions = selectInstance.customSelectListEl.getElementsByClassName('live-editor-custom-select-same-as-selected');
                                 let selectedOptionsNum = currentlySelectedOptions.length;
-                                for (k = 0; k < selectedOptionsNum; k++) {
+                                for (let k = 0; k < selectedOptionsNum; k++) {
                                     currentlySelectedOptions[k].classList.remove('live-editor-custom-select-same-as-selected');
                                 }
-                                if (!customOptionEl.classList.contains('live-editor-custom-select-same-as-selected')) customOptionEl.classList.add('live-editor-custom-select-same-as-selected');
+                                if (!optionInstance.customOptionEl.classList.contains('live-editor-custom-select-same-as-selected')) optionInstance.customOptionEl.classList.add('live-editor-custom-select-same-as-selected');
                                 break;
                             }
                         }

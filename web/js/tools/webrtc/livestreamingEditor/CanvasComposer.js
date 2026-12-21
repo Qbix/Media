@@ -297,7 +297,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             for (let i in sceneInstance.sceneItems) {
                 let item = sceneInstance.sceneItems[i];
                 if (item.source && item.source.sourceType == 'group' && item.source.groupType == 'webrtc') {
-                    videoComposer.updateWebRTCLayout(item, item.currentLayout, 0);
+                    videoComposer.applyLayout(item, item.currentLayout, 0);
                 }
             }
             sceneInstance.updateVisualSourcesOrdering(); //flatten all scene items into one-level array
@@ -1022,15 +1022,15 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         function updateActiveWebRTCLayouts(layoutName) {
             log('updateActiveWebRTCLayouts start')
 
-            for(let i in _activeScene.sceneItems) {
-                if(_activeScene.sceneItems[i].source.sourceType == 'group' && _activeScene.sceneItems[i].source.groupType == 'webrtc') {
-                    let layoutToRender = layoutName != 'previous' ? layoutName : _activeScene.sceneItems[i].source.prevLayout;
-                    updateWebRTCLayout(_activeScene.sceneItems[i], layoutToRender);
+            for(let [key, source] of _sources) {
+                if(source.sourceType == 'group' && source.groupType == 'webrtc') {
+                    updateWebRTCSourcesList(source);
+                    updateWebRTCLayout(source, layoutName);
                 }
             }
         }
 
-        function updateWebRTCSourcesList(groupInstance) {
+        function updateWebRTCSourcesList(groupSourceInstance) {
             var participants = tool.webrtcSignalingLib.roomParticipants(true);
 
             //create canvas screens/streams for new participants
@@ -1043,16 +1043,19 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                 
 
-                if (_webrtcUsers.has(participant.sid)) {
-                    let webrtcUser = _webrtcUsers.get(participant.sid);
+                if (groupSourceInstance.webrtcUsers.has(participant.sid)) {
+                    let webrtcUser = groupSourceInstance.webrtcUsers.get(participant.sid);
                     if(cameraTracks[0]) webrtcUser.sources.camera.htmlVideoEl = cameraTracks[0] ? cameraTracks[0].trackEl : null;
                     if(screenTracks[0]) webrtcUser.sources.screen.htmlVideoEl = screenTracks[0] && screenTracks[0].trackEl ? screenTracks[0].trackEl : participant.avatar.image;
                     continue;
                 }
                 let newUser = new WebRTCUser(participant);
-                _webrtcUsers.set(participant.sid, newUser);
+                groupSourceInstance.webrtcUsers.set(participant.sid, newUser);
+                newUser.on('paramChanged', function (e) {
+                    if (e.key === 'visible') relayoutActiveGroupItems(groupSourceInstance);
+                });
 
-                let videoStreamSource = newUser.sources.camera = new WebRTCStreamSource(participant);
+                let videoStreamSource = newUser.sources.camera = new WebRTCStreamSource(newUser);
                 videoStreamSource.kind = 'video';
                 videoStreamSource.purpose = 'camera';
                 videoStreamSource.name = participant.username;
@@ -1063,9 +1066,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 videoStreamSource.screenSharing = false;
                 _sources.set(videoStreamSource.id, videoStreamSource)
 
-                let screenStreamSource = newUser.sources.screen = new WebRTCStreamSource(participant);
+                let screenStreamSource = newUser.sources.screen = new WebRTCStreamSource(newUser);
                 screenStreamSource.kind = 'video';
                 screenStreamSource.purpose = 'screen';
+                screenStreamSource.params.flip = false;
                 screenStreamSource.screenSharing = true;
                 screenStreamSource.name = participant.username + ' (screen)';
                 screenStreamSource.track = screenTracks[0];
@@ -1074,9 +1078,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 screenStreamSource.active = true;
                 _sources.set(screenStreamSource.id, screenStreamSource)
 
-                let audioStreamSource = newUser.sources.audio = new WebRTCStreamSource(participant);
+                let audioStreamSource = newUser.sources.audio = new WebRTCStreamSource(newUser);
                 audioStreamSource.kind = 'audio';
                 audioStreamSource.purpose = 'audio';
+                audioStreamSource.params.flip = false;
                 audioStreamSource.screenSharing = true;
                 audioStreamSource.name = participant.username + ' (screen)';
                 audioStreamSource.track = screenTracks[0];
@@ -1098,7 +1103,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 //if participant is offline, remove those track from canvas
                 if (participant.online == false) {
                     _sources.delete(key);
-                    _webrtcUsers.delete(participant.sid);
+                    groupSourceInstance.webrtcUsers.delete(participant.sid);
                     //log('updateWebRTCCanvasLayout participant.online == false: REMOVE ALL TRACKS')
                     continue;
                 }
@@ -1208,51 +1213,178 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             webrtcGroupSource.sources = allWebRTCSources;*/
         }
 
+
+        //for now, order of participants is global
         function updateParticipantOrder() {
-            for(let [participantId, webrtcUser] of _webrtcUsers) {
-                if(_participantOrder.indexOf(webrtcUser.participant.sid) !== -1) continue;
-                _participantOrder.push(webrtcUser.participant.sid);
+            var participants = tool.webrtcSignalingLib.roomParticipants(true);
+            for(let participant of participants) {
+                if(_participantOrder.indexOf(participant.sid) !== -1) continue;
+                _participantOrder.push(participant.sid);
             } 
         }
 
-        function isScreenLayout(groupSceneItem, layoutName) {
+        function isScreenLayout(groupSourceInstance, layoutName) {
             let screensharingLayout = layoutName == 'screenSharing' || layoutName == 'audioScreenSharing' || layoutName == 'sideScreenSharing' || layoutName == 'floatingScreenSharing'
-                || ((groupSceneItem.currentLayout == 'screenSharing' || groupSceneItem.currentLayout == 'audioScreenSharing' || groupSceneItem.currentLayout == 'sideScreenSharing' || groupSceneItem.currentLayout == 'floatingScreenSharing') && !layoutName)
+                || ((groupSourceInstance.currentLayout == 'screenSharing' || groupSourceInstance.currentLayout == 'audioScreenSharing' || groupSourceInstance.currentLayout == 'sideScreenSharing' || groupSourceInstance.currentLayout == 'floatingScreenSharing') && !layoutName)
 
             return screensharingLayout;
         }
 
-        function buildLayout(group, layoutName) {
+        function buildLayout(groupSceneItem, layoutName) {
+            const groupSourceInstance = groupSceneItem.source;
             const order = _participantOrder;
-            const presenter = isScreenLayout(group, layoutName) ? findPresenter() : null;
+            const isSceensharing = isScreenLayout(groupSourceInstance, layoutName)
+            const presenter = isSceensharing ? findPresenter(groupSourceInstance) : null;
+            // avatar-only modes: nobody's camera is shown. audioScreenSharing additionally shows the presenter's screen.
+            const avatarsOnly = layoutName === 'audioOnly' || layoutName === 'audioScreenSharing';
             const entries = [];
+            const added = new Set();
+            const add = (key, role) => { if (!added.has(key)) { added.add(key); entries.push({ key, role }); } };
 
             // roles first: the generator's first rects are the reserved slots
             if (presenter) {
-                entries.push({ key: `${presenter.id}:screen`, role: 'screen' });
-                if (presenter.participant.localMediaControlsState.camera) {
-                    entries.push({ key: `${presenter.id}:camera`, role: 'presenterCamera' });
-                }
-            }
-            
-            // then everyone else, always in the canonical order
-            for (const pid of order) {
-                if (presenter && pid === presenter.id) continue;
-                let webrtcUser = _webrtcUsers.get(pid);
-                if (!webrtcUser) continue;   // left the room (_participantOrder is never pruned)
-                // audioOnly: everyone is shown as avatar, whatever they have enabled
-                let purposes = layoutName === 'audioOnly' ? ['audio'] : participantSources(webrtcUser.participant);
-                for (const purpose of purposes) {
-                    entries.push({ key: `${pid}:${purpose}`, role: 'audio' });
+                add(`${presenter.id}:screen`, 'screen');
+                if (layoutName === 'floatingScreenSharing') {
+                    // floating layout always has the presenter's big rect: camera, or avatar if the camera is off
+                    add(`${presenter.id}:${mainPurpose(presenter.participant)}`, 'presenterCamera');
+                } else if (!avatarsOnly && presenter.participant.localMediaControlsState.camera) {
+                    // audioScreenSharing has no presenter-camera slot: the presenter is an avatar among the others
+                    add(`${presenter.id}:camera`, 'presenterCamera');
                 }
             }
 
-            // audioOnly has no generator of its own: it is the tiled layout with avatars only
-            const generatorLayout = layoutName === 'audioOnly' ? 'tiledStreamingLayout' : layoutName;
-            const rects = group.layoutManager.layoutGenerator(generatorLayout, entries.length);
+            // loudest speaker: loudestFullScreen → the big rect (rect 0); floatingScreenSharing → the small rect
+            // after the presenter's two (the presenter is never "the loudest" there)
+            /* let loudestId = null;
+            if (layoutName === 'loudestFullScreen') {
+                loudestId = getLoudestParticipantId('all', null);
+            } else if (layoutName === 'floatingScreenSharing' && presenter) {
+                loudestId = getLoudestParticipantId('exceptPresenter', presenter.id);
+            }
+            if (loudestId && groupSourceInstance.webrtcUsers.has(loudestId)) {
+                add(`${loudestId}:${mainPurpose(groupSourceInstance.webrtcUsers.get(loudestId).participant)}`, 'loudest');
+            } */
+
+            // then everyone else, always in the canonical order
+            for (const pid of order) {
+                if (presenter && pid === presenter.id && !avatarsOnly) continue;
+                let webrtcUser = groupSourceInstance.webrtcUsers.get(pid);
+                if (!webrtcUser) continue;   // left the room (_participantOrder is never pruned)
+                if (!webrtcUser.params.visible) continue;   // hidden from the canvas via the participants list
+                // avatar-only modes: everyone is shown as avatar, whatever they have enabled
+                let purposes = avatarsOnly ? ['audio'] : participantSources(webrtcUser.participant);
+                for (const purpose of purposes) {
+                    add(`${pid}:${purpose}`, 'audio');   // already-added keys (e.g. the loudest) are skipped
+                }
+            }
+
+            // audioOnly has no generator of its own: it is the tiled layout with avatars only.
+            // audioScreenSharing without anyone sharing is the same (its generator would make rect 0 full-screen).
+            const generatorLayout = (layoutName === 'audioOnly' || (layoutName === 'audioScreenSharing' && !presenter))
+                ? 'tiledStreamingLayout' : layoutName;
+            const rects = groupSceneItem.layoutManager.layoutGenerator(generatorLayout, entries.length);
             const targets = new Map();
-            entries.forEach((e, i) => targets.set(e.key, { rect: rects[i], role: e.role, z: zFor(layoutName, e.role, i) }));
+            entries.forEach((e, i) => {
+                if (!rects[i]) return;   // layout has fewer rects than sources (floatingScreenSharing: 3) → not shown
+                targets.set(e.key, { rect: rects[i], role: e.role, z: zFor(layoutName, e.role, i) });
+            });
             return targets;   // Map key → { rect, z }
+        }
+
+        // camera if it's on, otherwise avatar (never the screen)
+        function mainPurpose(participant) {
+            return participant.localMediaControlsState.camera ? 'camera' : 'audio';
+        }
+
+        // ---------- loudest speaker (loudestFullScreen, floatingScreenSharing) ----------
+        var LOUDEST_LAYOUTS = ['loudestFullScreen', 'floatingScreenSharing'];
+        var LOUDEST_CHECK_MS = 100;
+        var LOUDEST_HOLD_MS = 700;   // a new speaker must stay the loudest this long before the layout changes
+        var LOUDEST_MIN_LEVEL = 5;   // below this (0-255 average) nobody counts as speaking: keep the current one
+        var _loudestState = {};        // 'all' | 'exceptPresenter' → { id, candidate, since }
+        var _loudestMonitor = null;
+
+        function loudestStateFor(key, excludeId) {
+            const st = _loudestState[key] || (_loudestState[key] = { id: null, candidate: null, since: 0 });
+            if (st.id && (!_webrtcUsers.has(st.id) || st.id === excludeId)) st.id = null;
+            if (!st.id) {
+                // nobody has spoken yet: first participant in the canonical order
+                st.id = _participantOrder.find(pid => _webrtcUsers.has(pid) && pid !== excludeId) || null;
+            }
+            return st;
+        }
+
+        function getLoudestParticipantId(key, excludeId) {
+            return loudestStateFor(key, excludeId).id;
+        }
+
+        function participantAudioLevel(participant) {
+            if (participant.localMediaControlsState && participant.localMediaControlsState.mic == false) return 0;
+            const tools = participant.voiceMeterTools;
+            if (!tools || !tools.simple || !tools.simple.analyser) return 0;
+            const analyser = tools.simple.analyser;
+            const data = new Uint8Array(analyser.frequencyBinCount);
+            analyser.getByteFrequencyData(data);
+            return getAverage(data);
+        }
+
+        // returns true when the loudest participant for this key changed
+        function updateLoudest(key, excludeId, levels, now) {
+            const st = loudestStateFor(key, excludeId);
+            let best = null, bestLevel = LOUDEST_MIN_LEVEL;
+            for (const [pid, level] of levels) {
+                if (pid === excludeId) continue;
+                if (level > bestLevel) { best = pid; bestLevel = level; }
+            }
+            if (!best || best === st.id) { st.candidate = null; return false; }
+            if (st.candidate !== best) { st.candidate = best; st.since = now; return false; }
+            if (now - st.since < LOUDEST_HOLD_MS) return false;
+            st.id = best;
+            st.candidate = null;
+            return true;
+        }
+
+        function activeLoudestGroups() {
+            const groups = [];
+            if (!_activeScene) return groups;
+            for (let i in _activeScene.sceneItems) {
+                const item = _activeScene.sceneItems[i];
+                if (item.source && item.source.sourceType == 'group' && item.source.groupType == 'webrtc'
+                    && LOUDEST_LAYOUTS.indexOf(item.currentLayout) !== -1) {
+                    groups.push(item);
+                }
+            }
+            return groups;
+        }
+
+        function loudestMonitorTick() {
+            const groups = activeLoudestGroups();
+            if (!groups.length) { stopLoudestMonitor(); return; }   // restarted by updateWebRTCLayout when needed
+
+            const levels = new Map();
+            for (const [pid, webrtcUser] of _webrtcUsers) levels.set(pid, participantAudioLevel(webrtcUser.participant));
+            const now = performance.now();
+            const presenter = findPresenter();
+            const changedAll = updateLoudest('all', null, levels, now);
+            const changedExceptPresenter = updateLoudest('exceptPresenter', presenter ? presenter.id : null, levels, now);
+
+            for (const group of groups) {
+                if ((group.currentLayout === 'loudestFullScreen' && changedAll)
+                    || (group.currentLayout === 'floatingScreenSharing' && changedExceptPresenter)) {
+                    updateWebRTCLayout(group);   // keeps the current layout; the speakers swap places animated
+                }
+            }
+        }
+
+        function ensureLoudestMonitor() {
+            if (!_loudestMonitor) _loudestMonitor = Q.Media.setWorkerInterval(loudestMonitorTick, LOUDEST_CHECK_MS);
+        }
+
+        function stopLoudestMonitor() {
+            if (_loudestMonitor) {
+                Q.Media.clearWorkerInterval(_loudestMonitor);
+                _loudestMonitor = null;
+            }
         }
 
         // Which of this participant's sources are visible, in display order
@@ -1264,9 +1396,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return ['audio'];                                   // avatar
         }
 
-        function findPresenter() {
-            for (let [participantId, webrtcUser] of _webrtcUsers) {
+        function findPresenter(groupSourceInstance) {
+            for (let [participantId, webrtcUser] of groupSourceInstance.webrtcUsers) {
                 let participant = webrtcUser.participant;
+                if (!webrtcUser.params.visible) continue;   // hidden participants do not present
                 if (participant.localMediaControlsState.screen) {
                     return webrtcUser;
                 }
@@ -1275,19 +1408,21 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return null;
         }
         
-        function updateWebRTCLayout(group, layoutName, duration = 300) {
-            console.log('updateWebRTCLayout START', group, layoutName, duration)
+        async function applyLayout(groupSceneItem, layoutName, duration = 300) {
+            console.log('applyLayout START', groupSceneItem, layoutName, duration)
             console.trace()
+            const groupSourceInstance = groupSceneItem.source;
             // no layout given (participant joined, camera toggled, group resized...) → keep the group's current layout
-            if(!layoutName) layoutName = group.currentLayout || 'tiledStreamingLayout';
-            const targets = buildLayout(group, layoutName);
+            if(!layoutName) layoutName = groupSourceInstance.currentLayout || 'tiledStreamingLayout';
+            //if (LOUDEST_LAYOUTS.indexOf(layoutName) !== -1) ensureLoudestMonitor();
+            const targets = buildLayout(groupSceneItem, layoutName);
 
             const created = [];   // items that appear in this update: { key, item, t }
             for (const [key, t] of targets) {
-                let item = group.items.get(key);
+                let item = groupSceneItem.items.get(key);
                 if (!item) {
-                    item = createItem(group, key);          // new SceneItem(sourceFor(key)), parentGroup = group
-                    group.items.set(key, item);
+                    item = await createItem(groupSceneItem, key);          // new SceneItem(sourceFor(key)), parentGroup = group
+                    groupSceneItem.items.set(key, item);
                     created.push({ key, item, t });         // entered below, after pairing with what disappears
                 } else {
                     item.animateTo(t.rect, duration, { z: t.z });   // also cancels an exit if it was fading out
@@ -1295,7 +1430,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
 
             const disappearing = [];
-            for (const [key, item] of group.items) {
+            for (const [key, item] of groupSceneItem.items) {
                 if (targets.has(key)) continue;
                 if (item.state !== 'exiting') {
                     disappearing.push(item);
@@ -1326,11 +1461,31 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             for (const item of disappearing) item.exit(duration);
 
             // assign only on change: the setter moves the old value to prevLayout ('previous' layout)
-            if (group.currentLayout !== layoutName) group.currentLayout = layoutName;
-            group.renderList = [...group.items.keys()]
-                .sort((a, b) => group.items.get(a).z - group.items.get(b).z);
+            if (groupSceneItem.currentLayout !== layoutName) groupSceneItem.currentLayout = layoutName;
+            groupSceneItem.renderList = [...groupSceneItem.items.keys()]
+                .sort((a, b) => groupSceneItem.items.get(a).z - groupSceneItem.items.get(b).z);
 
-                group.scene.updateVisualSourcesOrdering();
+                groupSceneItem.scene.updateVisualSourcesOrdering();
+        }
+
+        function updateWebRTCLayout(groupSourceInstance, layoutName, duration) {
+            console.log('updateWebRTCLayout START', layoutName, groupSourceInstance.currentLayout)
+            console.trace();
+            if(layoutName) groupSourceInstance.currentLayout = layoutName;
+            //if current scene contains scene items of this webrtc group, update their layouts
+            for (let sceneItem of groupSourceInstance.linkedSceneItems) {
+                if (sceneItem.scene == _activeScene) {
+                    applyLayout(sceneItem, groupSourceInstance.currentLayout, duration);
+                }
+            }
+        }
+
+        // re-run each active-scene item of the group with its own layout (scenes keep different layouts).
+        // Items of inactive scenes are refreshed by selectScene when their scene is shown.
+        function relayoutActiveGroupItems(groupSourceInstance) {
+            for (let sceneItem of groupSourceInstance.linkedSceneItems) {
+                if (sceneItem.scene == _activeScene) applyLayout(sceneItem, sceneItem.currentLayout);
+            }
         }
 
         // item keys are `${participantId}:${purpose}`
@@ -1338,13 +1493,15 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return key.slice(0, key.lastIndexOf(':'));
         }
 
-        function createItem(groupSceneItem, key){
+        async function createItem(groupSceneItem, key){
             let parts = key.split(':');
-            let webrtcUser = _webrtcUsers.get(parts[0])
-            let sceneItem = new SceneItem(webrtcUser.sources[parts[1]]);
+            let webrtcUser = groupSceneItem.source.webrtcUsers.get(parts[0])
+            
+            let sceneItem = await addSceneItem(webrtcUser.sources[parts[1]]);
+            //let sceneItem = new SceneItem(webrtcUser.sources[parts[1]]);
             sceneItem.key = key;
             sceneItem.parentGroup = groupSceneItem;
-            sceneItem.params.flip = parts[1] == 'screen' || webrtcUser.participant.isLocal ? false : true;
+            
             return sceneItem;
         }
 
@@ -1656,7 +1813,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     }
                 }
 
-                /* let loudestSource;
+                let loudestSource;
                 if (groupSceneItem.loudestMode) {
                     //we have specific scenario for floatingScreenSharing layout. This layout shows 1) presenter 2) his screensharing
                     //3) the loudest person (except presenter) in the room. So we need to find the loudest person except presenter
@@ -1690,13 +1847,13 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                             break;
                         }
                     }
-                } */
+                }
 
                 //log('updateWebRTCCanvasLayout: groupSceneItem.currentLayoutMode', groupSceneItem.currentLayoutMode)
                 //log('updateWebRTCCanvasLayout: screensharing added', allWebRTCSources.map(o=>o.name), allWebRTCSources)
 
                 //if current layout mode is "audioOnly", remove all video tracks except .mainStream = true, and change kind of rest video tracks to "audio"
-                /* if (groupSceneItem.currentLayoutMode == 'audioOnly') {
+                if (groupSceneItem.currentLayoutMode == 'audioOnly') {
                     let onlyAudioStreams = [];
                     for (let s in allWebRTCSources) {
                         if (allWebRTCSources[s].mainStream) {
@@ -1722,7 +1879,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     allWebRTCSources = screensharingPlusAudio;
                 } else if (layoutName == 'floatingScreenSharing' || (!layoutName && groupSceneItem.currentLayout == 'floatingScreenSharing')) {
                     allWebRTCSources = allWebRTCSources.splice(0, 3);
-                } */
+                }
 
                 //log('updateWebRTCCanvasLayout: audio layout applied', allWebRTCSources.map(o=>o.name), allWebRTCSources)
                 //log('updateWebRTCCanvasLayout: layoutName', groupSceneItem.currentLayout, layoutName)
@@ -2164,10 +2321,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 } else if(sceneItem.source.sourceType == 'webrtc' && sceneItem.source.kind == 'video'/*  && sceneItem.source.htmlVideoEl != null */) {
                     //drawSingleVideoOnCanvas(sceneItem.source.htmlVideoEl, sceneItem, _size.width, _size.height, sceneItem.source.htmlVideoEl.videoWidth, sceneItem.source.htmlVideoEl.videoHeight);
                     drawSingleVideoOnCanvas(sceneItem);
+                    drawParticipantOverlay(sceneItem, frameNow);
                     sceneItem.source.eventDispatcher.dispatch('userRendered')
 
                 } else if(sceneItem.source.sourceType == 'webrtc' && sceneItem.source.kind == 'audio') {
                     drawSingleAudioOnCanvas(sceneItem);
+                    drawParticipantOverlay(sceneItem, frameNow);
                     sceneItem.source.eventDispatcher.dispatch('userRendered')
 
                 }
@@ -2365,7 +2524,9 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             //if(!data.screenSharing) {
             
             let rect = sceneItem.drawRect; // includes the scene-transition rect (set in the render loop)
-            if(sceneItem.params.displayVideo == 'cover') {
+            // displayVideo/flip are settings of the source (shared by all scenes), edited in webrtcParticipantOptions
+            let videoParams = sceneItem.source.params || sceneItem.params;
+            if(videoParams.displayVideo == 'cover') {
                 var widthToGet = rect.width, heightToGet = rect.height, ratio = rect.width / rect.height;
                 var x, y;
 
@@ -2390,7 +2551,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 /* if size is smaller than rect widthToGet = rect.width / scale;
                 heightToGet = rect.height / scale;*/
                 let rectX = rect.x;
-                if (sceneItem.params.flip) {
+                if (videoParams.flip) {
                     _inputCtx.save();
                     _inputCtx.translate(rect.width, 0);
                     _inputCtx.scale(-1, 1);
@@ -2425,7 +2586,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                 let rectX = centerShift_x;
                 let rectWidth = currentWidth * ratio;
-                if (sceneItem.params.flip) {
+                if (videoParams.flip) {
                     _inputCtx.save();
                     _inputCtx.translate(rectWidth, 0);
                     _inputCtx.scale(-1, 1);
@@ -2511,488 +2672,155 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
         }
 
-        function displayName(webrtcSource) {
-            log('videoComposer: displayName')
-            log('videoComposer: displayName: _activeScene.sources', _activeScene.sources.length)
-            log('videoComposer: displayName: source', webrtcSource)
+        /*
+         * Participant overlay (name label + border).
+         * Settings live on the WebRTCUser (shared by every scene that renders the WebRTC group); they are
+         * drawn per scene item, right after the item itself, inside its drawRect. So the overlay follows
+         * layout/scene animations, crossfades and z order, and looks the same in every scene.
+         */
+        const OVERLAY_ANIM_MS = 400;
+        const OVERLAY_TARGET_PRIORITY = ['camera', 'audio', 'screen'];
+        const _overlayFontCache = new Map();
 
-            if(webrtcSource == null || webrtcSource.displayNameTimeout != null) return;
-
-            var rectWidth = webrtcSource.rect.width;
-            var xPos = webrtcSource.rect.x + ((webrtcSource.rect.width - rectWidth) / 2);
-            var rectHeight = webrtcSource.rect.height / 100 * 20;
-            if(rectHeight > 100) rectHeight = 100;
-           
-            var nameLabel = new RectObjectSource({
-                baseSource: webrtcSource,
-                frame: 0,
-                frames: 100
-                //fill: webrtcSource.params.captionBgColor
-            });
-            nameLabel.name = 'Rectangle';
-
-            Object.defineProperties(nameLabel, {
-                'widthFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.width;
-                    }
-                },
-                'widthTo': {
-                    'get': function() {
-                        return this.baseSource.rect.width;
-                    }
-                },
-                'heightFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.height / 100 * 20;
-                    }
-                },
-                'heightTo': {
-                    'get': function() {
-                        return this.baseSource.rect.height / 100 * 20;
-                    }
-                },
-                'xFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.x;
-                    }
-                },
-                'xTo': {
-                    'get': function() {
-                        return this.baseSource.rect.x;
-                    }
-                },
-                'yFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.y + this.baseSource.rect.height;
-                    }
-                },
-                'yTo': {
-                    'get': function() {
-                        return webrtcSource.rect.y + webrtcSource.rect.height - this.heightTo;
-                    }
-                },
-                'fill': {
-                    'get': function() {
-                        return webrtcSource.params.captionBgColor;
-                    }
-                }
-            });
-
-            //text should be passed exactly as it is rendered (name label is rendered in upper case)
-            function getFontSizeinfo(text, heightPercent) {
-                if(text == null) text = '';
-
-                _inputCtx.save();
-                let fontSize = (nameLabel.heightTo / 100 * heightPercent);
-                _inputCtx.font =  fontSize + "px Arial, sans-serif";
-
-                var nameTextSize = _inputCtx.measureText(text);
-
-                var fitTextFont = function() {
-                    if(fontSize <= 1) return; //text can't fit (e.g. very narrow rect): stop shrinking
-                    fontSize = fontSize - 1;
-                    _inputCtx.font =  fontSize + "px Arial, sans-serif";
-                    nameTextSize = _inputCtx.measureText(text);
-
-                    if(nameTextSize.width >= (nameLabel.baseSource.rect.width - 40)) {
-                        fitTextFont();
-                    }
-                }
-                
-                if(nameTextSize.width >= (nameLabel.baseSource.rect.width - 40)) {
-                    fitTextFont();
-                }
-                font = _inputCtx.font;
-                _inputCtx.restore();
-
-                return {
-                    fontSize: fontSize,
-                    font: font,
-                    textSize: nameTextSize
-                }
+        // the purpose of the item that carries this participant's overlay in this group:
+        // camera if it is rendered, else audio (avatar), else screen. Active items win over exiting ones.
+        function overlayTargetPurpose(groupSceneItem, participantId) {
+            let best = null, bestRank = Infinity;
+            for (const purpose of OVERLAY_TARGET_PRIORITY) {
+                const item = groupSceneItem.items.get(participantId + ':' + purpose);
+                if (!item) continue;
+                const rank = (item.state === 'active' ? 0 : 10) + OVERLAY_TARGET_PRIORITY.indexOf(purpose);
+                if (rank < bestRank) { best = purpose; bestRank = rank; }
             }
-                    
-            //name label is always rendered in upper case
-            function getNameLabelText() {
-                return webrtcSource.name ? webrtcSource.name.toUpperCase() : '';
-            }
-
-            var fontSizeInfo = getFontSizeinfo(getNameLabelText(), 40);
-            var fontSize = fontSizeInfo.fontSize;
-            var font = fontSizeInfo.font;
-            var nameTextSize = fontSizeInfo.textSize;
-
-            log('nameTextSize.font', font)
-
-            var nameText = new TextObjectSource({
-                baseSource: nameLabel,
-                frame: 0,
-                frames: 100,
-                textHeight: nameTextSize.fontBoundingBoxAscent + nameTextSize.fontBoundingBoxDescent,
-                fillStyle: webrtcSource.params.captionFontColor,
-                font: font,
-                latestSize: fontSize,
-                //text: textName.toUpperCase()
-            });
-            nameText.name = 'Text: ' + webrtcSource.name;
-            
-            webrtcSource.eventDispatcher.on('rectChanged', function() {
-                var fontSizeInfo = getFontSizeinfo(getNameLabelText(), 40);
-                nameText.font = fontSizeInfo.font;
-                nameText.latestSize = fontSizeInfo.fontSize;
-                nameText.textHeight = fontSizeInfo.textSize.fontBoundingBoxAscent + fontSizeInfo.textSize.fontBoundingBoxDescent;
-            });
-            
-            log('font', nameText.font)
-            Object.defineProperties(nameText, {
-                'xFrom': {
-                    'get': function() {
-                        return this.baseSource.xFrom + 20;
-                    }
-                },
-                'xFrom': {
-                    'get': function() {
-                        return this.baseSource.xFrom + 20;
-                    }
-                },
-                'xTo': {
-                    'get': function() {
-                        return this.baseSource.xTo + 20;
-                    }
-                },
-                'yFrom': {
-                    'get': function() {
-                        return this.baseSource.yFrom + this.textHeight + (this.baseSource.heightFrom / 100 * 5);
-                    }
-                },
-                'yTo': {
-                    'get': function() {
-                        return this.baseSource.yTo + this.textHeight + (this.baseSource.heightTo / 100 * 5);
-                    }
-                },
-                /*'font': {
-                    'get': function() {
-                        let size = (this.baseSource.heightTo / 100 * 40);
-                        if(this.latestSize === size) {
-                            return size + 'px Arial';
-                        }
-
-                        //layout should be updated as some changes were applied
-                        this.latestSize = size;
-                        _inputCtx.font = size + "px Arial";
-                        log('updating.....')
-                        let nameTextSize = _inputCtx.measureText(webrtcSource.name);
-                        this.textHeight = nameTextSize.fontBoundingBoxAscent + nameTextSize.fontBoundingBoxDescent;
-
-                        return size + 'px Arial';
-                    }
-                },*/
-                'fillStyle': {
-                    'get': function() {
-                        return webrtcSource.params.captionFontColor;
-                    }
-                },
-                'text': {
-                    'get': function() {
-                        return getNameLabelText();
-                    }
-                },
-            });
-
-            var capFontSizeInfo = getFontSizeinfo(webrtcSource.caption, 20);
-            var captionFontSize = capFontSizeInfo.fontSize;
-            var captionFont = capFontSizeInfo.font;
-            var captionTextSize = capFontSizeInfo.textSize;
-            var captionTextHeight = captionTextSize.fontBoundingBoxAscent + captionTextSize.fontBoundingBoxDescent;
-           
-            var captionText = new TextObjectSource({
-                baseSource: nameLabel,
-                frame: 0,
-                frames: 100,
-                textHeight: captionTextHeight,
-                //fillStyle: webrtcSource.params.captionFontColor,
-                latestSize: captionFontSize,
-                font: captionFont
-                //text: captionText
-            });
-            captionText.name = 'Text: ' + captionText;
-
-            Object.defineProperties(captionText, {
-                'xFrom': {
-                    'get': function() {
-                        return this.baseSource.xFrom + 20;
-                    }
-                },
-                'xTo': {
-                    'get': function() {
-                        return this.baseSource.xTo + 20;
-                    }
-                },
-                'yFrom': {
-                    'get': function() {
-                        return this.baseSource.yFrom + nameText.textHeight + this.textHeight + (this.baseSource.heightFrom / 100 * 10);
-                    }
-                },
-                'yTo': {
-                    'get': function() {
-                        return this.baseSource.yTo + nameText.textHeight + this.textHeight + (this.baseSource.heightTo / 100 * 10);
-                    }
-                },
-                'font': {
-                    'get': function() {
-                        let size = (this.baseSource.heightTo / 100 * 20);
-                        if(this.latestSize === size) {
-                            return size + 'px Arial';
-                        }
-
-                        //layout should be updated as some changes were applied
-                        this.latestSize = size;
-                        _inputCtx.font = size + "px Arial";
-                        log('updating.....')
-                        let nameTextSize = _inputCtx.measureText(webrtcSource.caption);
-                        this.textHeight = nameTextSize.fontBoundingBoxAscent + nameTextSize.fontBoundingBoxDescent;
-
-                        return size + 'px Arial';
-                    }
-                },
-                'fillStyle': {
-                    'get': function() {
-                        return webrtcSource.params.captionFontColor;
-                    }
-                },
-                'text': {
-                    'get': function() {
-                        return webrtcSource.caption;
-                    }
-                },
-            });
-
-            webrtcSource.on('nameChanged', function (newName) {
-                var fontSizeInfo = getFontSizeinfo(getNameLabelText(), 40);
-                nameText.font = fontSizeInfo.font;
-                nameText.latestSize = fontSizeInfo.fontSize;
-                nameText.textHeight = fontSizeInfo.textSize.fontBoundingBoxAscent + fontSizeInfo.textSize.fontBoundingBoxDescent;
-            })
-
-            webrtcSource.on('captionChanged', function () {
-                //captionText's font is computed by its own getter, so only its text height needs updating
-                _inputCtx.save();
-                _inputCtx.font = captionText.font;
-                let captionSize = _inputCtx.measureText(webrtcSource.caption || '');
-                _inputCtx.restore();
-                captionText.textHeight = captionSize.fontBoundingBoxAscent + captionSize.fontBoundingBoxDescent;
-            })
-
-            addAdditionalSource(nameLabel, true);
-
-            addAdditionalSource(nameText);
-
-            addAdditionalSource(captionText);
+            return best;
         }
 
-        /*hides name label and all text sources that are related to it */
-        function hideName(webrtcSource) {
-            var dependentTextSources = [];
-            var nameBgSource;
-           
-            for(let i in _activeScene.additionalSources) {
-                if(_activeScene.additionalSources[i].sourceType != 'webrtcrect' || _activeScene.additionalSources[i].baseSource != webrtcSource) continue;
-                nameBgSource = _activeScene.additionalSources[i];
-                break;
-            }
-            for(let i in _activeScene.additionalSources) {
-                if(_activeScene.additionalSources[i].baseSource != nameBgSource || _activeScene.additionalSources[i].sourceType != 'webrtctext') continue;
-                dependentTextSources.push( _activeScene.additionalSources[i]);
-            }
-
-            var neYFrom = nameBgSource.yTo;
-            var neYTo = nameBgSource.yFrom + 100;
-            nameBgSource.yFrom = neYFrom;
-            var oldYTo = nameBgSource.yTo;
-            nameBgSource.yTo = neYTo;
-
-            Object.defineProperties(nameBgSource, {
-                'yFrom': {
-                    'get': function() {
-                        return oldYTo;
-                    }
-                },
-                'yTo': {
-                    'get': function() {
-                        return this.baseSource.rect.y + this.baseSource.rect.height;
-                    }
-                }
-            });
-            nameBgSource.frame = 0;
-
-            for(let r in dependentTextSources) {
-                let textSource = dependentTextSources[r];
-                textSource.yFrom = textSource.yTo;
-                textSource.yTo = textSource.yFrom + 100;
-                textSource.frame = 0;
-                textSource.on('animationEnded', function() {
-                    removeAdditionalSource(textSource);
-
-                });
-            }
-
-            nameBgSource.on('animationEnded', function() {
-                removeAdditionalSource(nameBgSource);
-            });
-
+        // 0..1 visibility of an overlay part; toggledAt is when the flag last changed
+        function overlayVisibility(shown, toggledAt, now) {
+            const p = toggledAt ? Math.min(1, Math.max(0, (now - toggledAt) / OVERLAY_ANIM_MS)) : 1;
+            const e = easeInOutCubic(p);
+            return shown ? e : 1 - e;
         }
 
-
-        function displayBorder(webrtcSource) {
-            if(!webrtcSource.participant.online) return;
-
-            if(webrtcSource == null) return;
-
-            var rectWidth = webrtcSource.rect.width;
-            var xPos = webrtcSource.rect.x + ((webrtcSource.rect.width - rectWidth) / 2);
-            var rectHeight = webrtcSource.rect.height;
-
-            var whiteBorderWidth = 6;
-            var doubleBorderWidth = whiteBorderWidth * 2;
-            var dividedBorderWidth = whiteBorderWidth / 2;
-
-            var border = new StrokeRectObjectSource({
-                baseSource: webrtcSource,
-                frame: 0,
-                frames: 0,
-                lineWidth:whiteBorderWidth,
-                strokeStyle: '#FFFFFF'
-            });
-            border.name = 'whiteBorder';
-
-            Object.defineProperties(border, {
-                'widthFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.width - whiteBorderWidth;
-                    }
-                },
-                'widthTo': {
-                    'get': function() {
-                        return this.baseSource.rect.width - whiteBorderWidth;
-                    }
-                },
-                'heightFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.height - whiteBorderWidth;
-                    }
-                },
-                'heightTo': {
-                    'get': function() {
-                        return this.baseSource.rect.height - whiteBorderWidth;
-                    }
-                },
-                'xFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.x + dividedBorderWidth;
-                    }
-                },
-                'xTo': {
-                    'get': function() {
-                        return this.baseSource.rect.x + dividedBorderWidth;
-                    }
-                },
-                'yFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.y + dividedBorderWidth;
-                    }
-                },
-                'yTo': {
-                    'get': function() {
-                        return this.baseSource.rect.y + dividedBorderWidth;
-                    }
-                }
-            });
-
-            var colorBorderLineWidth = 10;
-            var doubleColorBorderWidth = colorBorderLineWidth * 2;
-            var halfColorBorderWidth = colorBorderLineWidth / 2;
-
-            var colorBorder = new StrokeRectObjectSource({
-                baseSource: webrtcSource,
-                frame: 0,
-                frames: 0,
-                lineWidth:colorBorderLineWidth
-                //strokeStyle: webrtcSource.params.captionBgColor
-            });
-            colorBorder.name = 'colorBorder';
-
-            Object.defineProperties(colorBorder, {
-                'widthFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.width - doubleBorderWidth - colorBorderLineWidth;
-                    }
-                },
-                'widthTo': {
-                    'get': function() {
-                        return this.baseSource.rect.width - doubleBorderWidth - colorBorderLineWidth;
-                    }
-                },
-                'heightFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.height - doubleBorderWidth - colorBorderLineWidth;
-                    }
-                },
-                'heightTo': {
-                    'get': function() {
-                        return this.baseSource.rect.height - doubleBorderWidth - colorBorderLineWidth;
-                    }
-                },
-                'xFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.x + whiteBorderWidth + halfColorBorderWidth;
-                    }
-                },
-                'xTo': {
-                    'get': function() {
-                        return this.baseSource.rect.x + whiteBorderWidth + halfColorBorderWidth;
-                    }
-                },
-                'yFrom': {
-                    'get': function() {
-                        return this.baseSource.rect.y + whiteBorderWidth + halfColorBorderWidth;
-                    }
-                },
-                'yTo': {
-                    'get': function() {
-                        return this.baseSource.rect.y + whiteBorderWidth + halfColorBorderWidth;
-                    }
-                },
-                'strokeStyle': {
-                    'get': function() {
-                        return webrtcSource.params.captionBgColor;
-                    }
-                }
-            });
-
-            addAdditionalSource(border);
-            addAdditionalSource(colorBorder, true);
+        // largest font size <= maxSize whose text fits maxWidth; cached (text width/height scale linearly with size)
+        function fitFont(text, maxSize, maxWidth) {
+            const key = text + '|' + Math.round(maxSize) + '|' + Math.round(maxWidth);
+            let info = _overlayFontCache.get(key);
+            if (info) return info;
+            _inputCtx.save();
+            _inputCtx.font = maxSize + 'px Arial, sans-serif';
+            const m = _inputCtx.measureText(text);
+            _inputCtx.restore();
+            const scale = m.width > maxWidth && m.width > 0 ? Math.max(0, maxWidth) / m.width : 1;
+            const fontSize = Math.max(1, Math.floor(maxSize * scale));
+            const k = fontSize / maxSize;
+            info = {
+                font: fontSize + 'px Arial, sans-serif',
+                height: (m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) * k
+            };
+            if (_overlayFontCache.size > 500) _overlayFontCache.clear();
+            _overlayFontCache.set(key, info);
+            return info;
         }
 
-        function hideBorder(webrtcSource) {
-            if(!webrtcSource.participant.online) return;
-            var dependentTextSources = [];
-            var whiteBorder, colorBorder;
+        // called by the render loop for every drawn webrtc scene item, with globalAlpha already = item opacity
+        function drawParticipantOverlay(sceneItem, now) {
+            const webrtcUser = sceneItem.source.webrtcUser;
+            const group = sceneItem.parentGroup;
+            if (!webrtcUser || !webrtcUser.params || !group || !group.items || !sceneItem.key) return;
+            const params = webrtcUser.params;
+            const nameVis = overlayVisibility(params.showName, webrtcUser.nameToggledAt, now);
+            const borderVis = overlayVisibility(params.showBorder, webrtcUser.borderToggledAt, now);
+            if (nameVis <= 0 && borderVis <= 0) return;
 
-            for(let i in _activeScene.additionalSources) {
-                if(_activeScene.additionalSources[i].name != 'whiteBorder' || _activeScene.additionalSources[i].baseSource.participant != webrtcSource.participant) continue;
-                whiteBorder = _activeScene.additionalSources[i];
-                break;
+            const participantId = participantIdFromKey(sceneItem.key);
+            if (sceneItem.source.purpose !== overlayTargetPurpose(group, participantId)) return;
+
+            const rect = sceneItem.drawRect;
+            if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+            // during a swap (camera -> avatar, ...) the old item is held opaque under this one:
+            // keep the overlay at the held item's opacity so it does not blink out and fade back in
+            let alpha = sceneItem.visual ? sceneItem.visual.opacity : 1;
+            for (const purpose of OVERLAY_TARGET_PRIORITY) {
+                const other = group.items.get(participantId + ':' + purpose);
+                if (other && other !== sceneItem && other.replacedBy === sceneItem) alpha = Math.max(alpha, other.visual.opacity);
             }
 
-            for(let i in _activeScene.additionalSources) {
-                if(_activeScene.additionalSources[i].name != 'colorBorder' || _activeScene.additionalSources[i].baseSource.participant != webrtcSource.participant) continue;
-                colorBorder = _activeScene.additionalSources[i];
-                break;
-            }
+            _inputCtx.save();
+            _inputCtx.globalAlpha = alpha;
+            _inputCtx.beginPath();
+            _inputCtx.rect(rect.x, rect.y, rect.width, rect.height);
+            _inputCtx.clip();
 
-            removeAdditionalSource(whiteBorder);
-            removeAdditionalSource(colorBorder);
+            if (borderVis > 0) drawParticipantBorder(rect, params, borderVis, alpha);
+            if (nameVis > 0) drawParticipantNameLabel(rect, params, nameVis);
+
+            _inputCtx.restore();
+        }
+
+        function drawParticipantBorder(rect, params, visibility, alpha) {
+            if (rect.width < 40 || rect.height < 40) return;
+            const whiteWidth = 6, colorWidth = 10;
+            _inputCtx.globalAlpha = alpha * visibility;
+            _inputCtx.lineWidth = whiteWidth;
+            _inputCtx.strokeStyle = '#FFFFFF';
+            _inputCtx.strokeRect(rect.x + whiteWidth / 2, rect.y + whiteWidth / 2, rect.width - whiteWidth, rect.height - whiteWidth);
+            const inset = whiteWidth + colorWidth / 2;
+            _inputCtx.lineWidth = colorWidth;
+            _inputCtx.strokeStyle = params.bgColor;
+            _inputCtx.strokeRect(rect.x + inset, rect.y + inset, rect.width - inset * 2, rect.height - inset * 2);
+            _inputCtx.globalAlpha = alpha;
+        }
+
+        // label at the bottom of the rect: 20% of its height (max 100px), slides up when shown, down when hidden
+        function drawParticipantNameLabel(rect, params, visibility) {
+            const name = params.name ? String(params.name).toUpperCase() : '';
+            const caption = params.caption ? String(params.caption) : '';
+            if (!name && !caption) return;
+
+            const labelHeight = Math.min(rect.height * 0.2, 100);
+            const labelY = rect.y + rect.height - labelHeight * visibility;
+            const padding = 20;
+            const maxTextWidth = rect.width - padding * 2;
+            if (maxTextWidth <= 0) return;
+
+            _inputCtx.fillStyle = params.bgColor;
+            _inputCtx.fillRect(rect.x, labelY, rect.width, labelHeight);
+
+            const nameFont = fitFont(name, labelHeight * 0.4, maxTextWidth);
+            const captionFont = caption ? fitFont(caption, labelHeight * 0.2, maxTextWidth) : null;
+            const nameHeight = name ? nameFont.height : 0;
+
+            _inputCtx.shadowBlur = 5;
+            _inputCtx.shadowOffsetX = 2;
+            _inputCtx.shadowOffsetY = 3;
+            _inputCtx.shadowColor = 'black';
+            _inputCtx.fillStyle = params.fontColor;
+            _inputCtx.textAlign = 'left';
+            _inputCtx.textBaseline = 'alphabetic';
+            if (name) {
+                _inputCtx.font = nameFont.font;
+                _inputCtx.fillText(name, rect.x + padding, labelY + nameHeight + labelHeight * 0.05);
+            }
+            if (captionFont) {
+                _inputCtx.font = captionFont.font;
+                _inputCtx.fillText(caption, rect.x + padding, labelY + nameHeight + captionFont.height + labelHeight * 0.1);
+            }
+        }
+
+        // kept for API compatibility: the overlay is controlled by the shared WebRTCUser params
+        function displayName(webrtcUser) {
+            if (webrtcUser && webrtcUser.setParam) webrtcUser.setParam('showName', true);
+        }
+        function hideName(webrtcUser) {
+            if (webrtcUser && webrtcUser.setParam) webrtcUser.setParam('showName', false);
+        }
+        function displayBorder(webrtcUser) {
+            if (webrtcUser && webrtcUser.setParam) webrtcUser.setParam('showBorder', true);
+        }
+        function hideBorder(webrtcUser) {
+            if (webrtcUser && webrtcUser.setParam) webrtcUser.setParam('showBorder', false);
         }
 
         function getAverage(freqData) {
@@ -3222,7 +3050,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             var updateCanvas = Q.debounce(function (data, eventName) {
                 log('updateCanvas: event', eventName);
                 if (_isActive == true) {
-                    updateWebRTCSourcesList();
                     updateActiveWebRTCLayouts();
                 }
             }, 300)
@@ -3305,6 +3132,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             getWebrtcGroups: getWebrtcGroups,
             updateActiveWebRTCLayouts: updateActiveWebRTCLayouts,
             updateWebRTCLayout: updateWebRTCLayout,
+            applyLayout: applyLayout,
             compositeVideosAndDraw: compositeVideosAndDraw,
             refreshEventListeners: refreshEventListeners,
             stop: stop,
@@ -4023,7 +3851,9 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         let scene = options.scene || _activeScene;
         
         let relatedSource;
-        if (newSource.sourceType == 'webrtcGroup' || newSource.sourceType == 'image' || newSource.sourceType == 'video' || newSource.sourceType == 'videoInput') {
+        if (newSource instanceof GroupSource || newSource instanceof WebRTCStreamSource) {
+            relatedSource = newSource;
+        } else if (newSource.sourceType == 'webrtcGroup' || newSource.sourceType == 'image' || newSource.sourceType == 'video' || newSource.sourceType == 'videoInput') {
             relatedSource = await videoComposer.addSource(newSource);
         } else if (newSource.sourceType == 'audio' || newSource.sourceType == 'audioInput') {
             relatedSource = await audioComposer.addSource(newSource);
@@ -4036,12 +3866,16 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             sceneItem = await addVideo();
         } else if (newSource.sourceType == 'videoInput') {
             sceneItem = await addVideoInput();
-        } else if (newSource.sourceType == 'webrtcGroup') {
+        } else if (newSource.sourceType == 'webrtcGroup' || relatedSource instanceof GroupSource) {
             sceneItem = await addGroup();
         } else if (newSource.sourceType == 'audioInput' || newSource.sourceType == 'audio') {
             sceneItem = await addAudioOrAudioInput();
             sceneItem.scene.eventDispatcher.dispatch('audioSourceAdded', { source: newSource });
+        } else if (newSource.sourceType == 'webrtc') {
+            sceneItem = new SceneItem(newSource);
         }
+
+        _eventDispatcher.dispatch('sceneItemAdded', { sceneItem: sceneItem });
 
         return sceneItem;
 
@@ -4056,7 +3890,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 
                 scene.sceneItems.splice(0, 0, webrtcGroupItem);
                 scene.eventDispatcher.dispatch('sourceAdded', webrtcGroupItem);
-                videoComposer.updateWebRTCLayout(webrtcGroupItem);
+                videoComposer.updateWebRTCLayout(relatedSource);
                 resolve(webrtcGroupItem);
             });
         }
@@ -4338,13 +4172,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
 function GroupSceneItem(sourceInstance, sceneId, tool) {
     const thisInstance = this;
+    sourceInstance.linkSceneItem(this);
     this.source = sourceInstance;
     this.items = new Map();
     this.sceneId = sceneId;
-    this.layoutName = null;
+    this.currentLayout = null;
     this.layoutManager = null;
-    this._currentLayout = null;
-    this.prevLayout = null;
     this.currentLayoutMode = null;
     this.loudestMode = null;
     this.pendingLayoutUpdate = null;
@@ -4364,7 +4197,7 @@ function GroupSceneItem(sourceInstance, sceneId, tool) {
                 this.updateTimeout = null;
             }
             this.updateTimeout = setTimeout(function () {
-                tool.canvasComposer.videoComposer.updateWebRTCLayout(thisInstance);
+                tool.canvasComposer.videoComposer.applyLayout(thisInstance);
             }, 100)
         },
         set x(value) {
@@ -4401,39 +4234,43 @@ function GroupSceneItem(sourceInstance, sceneId, tool) {
         defaultLayout: getOptions().liveStreaming && getOptions().liveStreaming.defaultLayout ? getOptions().liveStreaming.defaultLayout : 'tiledStreamingLayout',
     };
 
+    this.getParticipantSceneItems = function (participant) {
+        let items = [];
+        for(let [key, item] of this.items) {
+            if(item.source.participant == participant) {
+                items.push(item);
+            }
+        }
+        return items;
+    }
+
+    this.eventDispatcher = new Q.Media.WebRTC.EventSystem();
+
     function getOptions() {
         return tool.webrtcSignalingLib && tool.webrtcSignalingLib.getOptions()
     } 
 }
 
-Object.defineProperties(GroupSceneItem.prototype, {
-    'currentLayout': {
-        'set': function (val) {
-            if (this.prevLayout != this._currentLayout) {
-                this.prevLayout = this._currentLayout;
-            }
-            this._currentLayout = val;
-        },
-        'get': function () {
-            return this._currentLayout;
-        }
-    }
-});
-
 function GroupSource(tool) {
     let groupInstance = this;
     this.groupType = null;
     this.sourceType = 'group';
-    this.layoutName = null;
     this.scene = null;
     this.layoutManager = null;
     this._currentLayout = null;
     this.prevLayout = null;
     this.pendingLayoutUpdate = null;
+    this.webrtcUsers = new Map();
     this.sources = [];
     this.removedWebrtcSources = [];
     this.layoutUpdateQueue = [];
     this.activePresenterSources = [];
+    
+    this.linkedSceneItems = new Set();
+    this.linkSceneItem = function (sceneItem) {
+        if(this.linkedSceneItems.has(sceneItem)) return;
+        this.linkedSceneItems.add(sceneItem)
+    }
     this.addChildSource = function (sourceInstance) {
 
         for (let i = groupInstance.removedWebrtcSources.length - 1; i >= 0; i--) {
@@ -4553,6 +4390,7 @@ function SceneItem(source) {
     this.rect = null;
     this.parentGroup = null;
     this._color = null;
+    this.eventDispatcher = new Q.Media.WebRTC.EventSystem();
     this.on = function (event, callback) {
         if (this.eventDispatcher != null) this.eventDispatcher.on(event, callback)
     };
@@ -5174,9 +5012,11 @@ function TextObjectSource(text) {
 }
 TextObjectSource.prototype = new Source();
 
-function WebRTCStreamSource(participant) {
+function WebRTCStreamSource(webrtcUser) {
     let thisInstance = this;
+    let participant = webrtcUser.participant;
     this.kind = null;
+    this.webrtcUser = webrtcUser;
     this.participant = participant;
     this.name = participant.username ? participant.username.toLowerCase() : '';
     this.avatar = participant.avatar ? participant.avatar.image : null;
@@ -5189,9 +5029,9 @@ function WebRTCStreamSource(participant) {
     this.caption = participant.greeting ? participant.greeting : '';
     this.isNewSourceOnCanvas = true;
     this.eventDispatcher = new EventSystem();
+    // how this source's video is drawn in every scene (overlay settings are on the WebRTCUser).
+    // flip is meaningful for the camera only; updateWebRTCSourcesList turns it off for the screen source.
     this.params = {
-        captionBgColor: '#26A553',
-        captionFontColor: '#FFFFFF',
         displayVideo: 'cover',
         flip: participant.isLocal ? true : false
     };
@@ -5212,6 +5052,7 @@ function WebRTCStreamSource(participant) {
 WebRTCStreamSource.prototype = new Source();
 
 function WebRTCUser(participant) {
+    let thisInstance = this;
     this.id = participant.sid;
     this.participant = participant;
     this.sources = {
@@ -5219,6 +5060,42 @@ function WebRTCUser(participant) {
         audio: null,
         screen: null
     };
+    this.eventDispatcher = new EventSystem();
+    this.on = function (event, callback) {
+        this.eventDispatcher.on(event, callback);
+    };
+
+    // settings shared by all scenes that render this participant (edited in the editor's participants list/options)
+    this.params = {
+        visible: true,          // false: none of the participant's sources (camera/avatar/screen) are on the canvas
+        showName: false,
+        showBorder: false,
+        name: participant.username || '',
+        caption: participant.greeting || '',
+        bgColor: '#26A553',
+        fontColor: '#FFFFFF'
+    };
+    this.nameEditedByUser = false;
+    this.captionEditedByUser = false;
+    // when showName/showBorder last changed: drives the show/hide animation (null = no animation)
+    this.nameToggledAt = null;
+    this.borderToggledAt = null;
+
+    this.setParam = function (key, value) {
+        if (this.params[key] === value) return;
+        this.params[key] = value;
+        if (key === 'showName') this.nameToggledAt = performance.now();
+        if (key === 'showBorder') this.borderToggledAt = performance.now();
+        this.eventDispatcher.dispatch('paramChanged', { key: key, value: value });
+    };
+
+    // follow the participant's own name/greeting until the user edits them
+    if (participant.eventDispatcher) {
+        participant.eventDispatcher.on('participantInfoUpdated', function () {
+            if (!thisInstance.nameEditedByUser) thisInstance.setParam('name', participant.username || '');
+            if (!thisInstance.captionEditedByUser) thisInstance.setParam('caption', participant.greeting || '');
+        });
+    }
 }
 
 
