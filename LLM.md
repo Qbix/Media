@@ -246,7 +246,35 @@ Media::userRecordingsStream($userId);
 
 ---
 
-## 9. Common Mistakes
+## 9. Video Quality in Rooms and Broadcast Trees
+
+The wire format is specified in `PROTOCOL.md`. `web/js/tools/webrtc/videoQuality.js` implements it for both the room client (`app.js`, a mesh) and the broadcast client (`broadcast.js`, a relay tree).
+
+Every receiver measures where it displays each remote video, once a second and right after a tile is resized or scrolled, and sends the size to that sender over the data channel (`videoQualityHints`). Every sender fits each copy it encodes to what that receiver displays, within an upload budget, with `RTCRtpSender.setParameters()`, and stops encoding copies nobody displays (hidden tile, audio view, scrolled away, background tab). The main tile, screen shares, receivers who asked to speak and recorders are trimmed last; the participant who is speaking gets a larger budget; the budget shrinks while the encoder is CPU-limited. Receivers cap what they ask for when everything together is more than the device should download or decode. When the layout follows the speaker, recent speakers are kept at a standby size. Screen shares run at 10 fps for slides and up to 30 fps while the content moves.
+
+```js
+var vq = webrtcSignalingLib.videoQuality;   // or broadcastClient.videoQuality
+vq.getReport();          // budgets, speaker, CPU and decode factors, hints sent, allocation per peer, measured kbps
+vq.refresh();            // re-measure now (updateLayout() and a ResizeObserver already do this)
+vq.setFollowSpeaker(on); // WebRTC.js calls this when the screens mode is "loudest" or "loudestExceptMe"
+
+// anything that draws remote videos in its own canvas reports the sizes it draws them at
+Q.Media.VideoQuality.setExtraSizes('myCompositor', { [stream.id]: { width: 960, height: 540 } });   // null when done
+Q.Media.VideoQuality.requireFullQuality('myCompositor', true);  // only when sizes are unknown
+
+webrtcSignalingLib.cameraConstraints({ deviceId: { exact: id } });   // adds the ideal capture size (1280x720)
+broadcastClient.tree.setRequestedToSpeak(true);   // a viewer moves closest to the publisher
+```
+
+Codecs are chosen per pair from both sides' join `info` (H.264 with phones and Safari, VP9 between desktops with 4 or more cores, VP8 otherwise), Opus is capped at 32 kbps with DTX. People waiting for a mic or camera slot (`cameraRequested`, `micRequested`) are marked `participant.requestedToSpeak` and favored by senders.
+
+Broadcast trees (`classes/Media/WebRTC/WebcastServer.js`): a relay asks its donor for the largest size any viewer below it needs, scales each copy it sends, and never pauses audio or video. Each viewer measures its upload once when it joins; the server turns it into 0 to 3 slots. The server keeps viewers who asked to speak closest to the publisher, then those with more upload, then those with larger tiles, making at most one make-before-break move every few seconds.
+
+Experimental, off by default: `encodeOncePerTier` (`tierStreams.js`) encodes the camera once per size with WebCodecs and sends it to every peer at that size over a second data channel, between Chromium browsers that both enable it.
+
+---
+
+## 10. Common Mistakes
 
 | Wrong | Right |
 |-------|-------|
@@ -259,10 +287,12 @@ Media::userRecordingsStream($userId);
 | Admitting users to open rooms | `admitUserToRoom()` is only for `"trusted"` access rooms; open rooms have public access levels |
 | Scheduling meetings without `accessType` | Must specify `'trusted'` or `'open'`; determines whether waiting rooms are used |
 | Missing Twilio config for TURN | `Media.twilio.accountSid/apiKey/apiSecret/authToken` required for `getTwilioTurnCredentials()` |
+| Calling `getUserMedia` for a camera with only `min`/`max` sizes | Pass the constraints through `webrtcSignalingLib.cameraConstraints()`; without an `ideal`, browsers open the camera at 640x480 |
+| Drawing remote videos into a canvas at a larger size than their tiles | Report the sizes with `Q.Media.VideoQuality.setExtraSizes(name, sizes)` while drawing, or senders will send tile-sized copies |
 
 ---
 
-## 10. Stream Types Quick Reference
+## 11. Stream Types Quick Reference
 
 ```
 Media/webrtc              — Video conferencing room (permissions: mic, camera, screen)
@@ -288,9 +318,32 @@ User streams:
 
 ---
 
-## 11. Configuration Reference
+## 12. Configuration Reference
 
 ```
+Media.webrtc.videoQuality.uploadBudgetKbps        — Total video upload a desktop sender aims for, all peers together (2500)
+Media.webrtc.videoQuality.mobileUploadBudgetKbps  — Same for phones and tablets (1200)
+Media.webrtc.videoQuality.speakerBudgetMultiplier — Extra budget for the current speaker (1.6)
+Media.webrtc.videoQuality.cameraMaxHeight         — Largest camera copy sent, short side (720)
+Media.webrtc.videoQuality.screenMaxFramerate      — Screen share frame rate cap (10)
+Media.webrtc.videoQuality.thumbnailMaxFramerate   — Frame rate of camera copies under thumbnailMaxHeight (15, under 240)
+Media.webrtc.videoQuality.captureWidth/Height     — Ideal camera capture size (1280x720)
+Media.webrtc.videoQuality.keepVideoInBackgroundTab — true keeps receiving video while the tab is in the background
+Media.webrtc.videoQuality.downloadBudgetKbps      — Total video a desktop receiver asks for (8000; mobile 3000, cellular 1500)
+Media.webrtc.videoQuality.audioMaxBitrateKbps     — Opus cap (32); disableAudioDtx true turns DTX off
+Media.webrtc.videoQuality.codecPreference         — 'auto' (per pair), 'vp8', 'vp9', 'h264', 'av1', or 'none'
+Media.webrtc.videoQuality.screenMotionMaxFramerate — Screen share frame rate while its content moves (30)
+Media.webrtc.videoQuality.standbySpeakers         — Recent speakers kept at standby size when the layout follows the speaker (2)
+Media.webrtc.videoQuality.encodeOncePerTier       — Experimental: one encoder per size instead of per peer (false)
+Media.webrtc.videoQuality.disable                 — true turns per-peer sizing off (capture stays at the browser default)
+Media.webrtc.broadcast.maxRootChildren            — Viewers the livestream publisher feeds directly (2)
+Media.webrtc.broadcast.maxChildren                — Viewers one on wifi or ethernet relays to, until its upload is measured (2)
+Media.webrtc.broadcast.maxMobileChildren          — Viewers a phone or cellular connection relays to, until its upload is measured (1)
+Media.webrtc.broadcast.maxRelayChildren           — Most viewers one viewer relays to, however fast its upload (3)
+Media.webrtc.broadcast.streamKbps                 — Upload one relayed copy needs; measured upload x 0.8 / this = slots (1700)
+Media.webrtc.broadcast.reorderIntervalMs          — At most one move toward the preferred order per interval (5000)
+Media.webrtc.broadcast.swapStepMs                 — How long a new connection runs before the old one closes (3000)
+Media.webrtc.broadcast.minStayMs / settleMs       — No move within this long of the last one (30000), or of joining (10000)
 Media.twilio.accountSid           — Twilio account for TURN
 Media.twilio.apiKey               — Twilio API key
 Media.twilio.apiSecret            — Twilio API secret

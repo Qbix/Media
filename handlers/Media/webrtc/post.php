@@ -29,6 +29,7 @@ function Media_webrtc_post($params = array())
     $useTwilioTurn = Q_Config::get('Media', 'webrtc', 'useTwilioTurnServers', null);
     $livestreamingConfig = Q_Config::get('Media', 'webrtc', 'livestreaming', []);
     $globalLimitsConfig = Q_Config::get('Media', 'webrtc', 'limits', []);
+    $videoQualityConfig = Q_Config::get('Media', 'webrtc', 'videoQuality', []);
     $debug = Q_Config::get('Media', 'webrtc', 'debug', false);
 
 	$params = array_merge($_REQUEST, $params);
@@ -650,7 +651,8 @@ function Media_webrtc_post($params = array())
             'debug' => $debug,
             'options' => array(
                 'livestreaming' => $livestreamingConfig,
-                'limits' => $globalLimitsConfig
+                'limits' => $globalLimitsConfig,
+                'videoQuality' => $videoQualityConfig
             )
         );
     

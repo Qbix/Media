@@ -1,6 +1,6 @@
 # Media Plugin
 
-Video conferencing, livestreaming, presentations, webcasting, content channels, social feeds, clips, call centers, whiteboards, and live shows for the Qbix platform. Media builds on Streams, Users, Websites, and Calendars to provide a complete real-time media stack — WebRTC rooms with waiting rooms and role-based permissions, livestream broadcasting with audience tracking, slide presentations with real-time navigation, one-way webcasting, video clip management with feeds, and YouTube integration. No custom database tables; everything is built on Streams infrastructure.
+Video conferencing, livestreaming, presentations, webcasting, content channels, social feeds, clips, call centers, whiteboards, and live shows for the Qbix platform. Media builds on Streams, Users, Websites, and Calendars to provide a complete real-time media stack — WebRTC rooms with waiting rooms and role-based permissions, ordinary mesh calls, controlled limited-speaker calls over a self-healing peer tree, livestream broadcasting with audience tracking, one-way peer-to-peer webcasting, slide presentations with real-time navigation, video clip management with feeds, and YouTube integration. No custom database tables; everything is built on Streams infrastructure.
 
 ## Core Concepts
 
@@ -18,7 +18,30 @@ Video conferencing, livestreaming, presentations, webcasting, content channels, 
 
 **TURN servers:** `Media_WebRTC::getTwilioTurnCredentials()` fetches ICE server credentials from Twilio for NAT traversal.
 
-**Node.js signaling:** `Media/WebRTC/signaling.js` runs a WebSocket signaling server on the Qbix Node.js process, managing room membership, SDP exchange, and ICE candidate relay. Supporting modules handle client management, rate limiting, local recording coordination, and streaming.
+**Node.js signaling:** `classes/Media/WebRTC/signaling.js` runs a WebSocket signaling server on the Qbix Node.js process, managing room membership, SDP exchange, and ICE candidate relay. Supporting modules handle client management, rate limiting, local recording coordination, and streaming.
+
+#### Conference topology modes
+
+The browser `topology` option accepts `"auto"`, `"mesh"`, or `"limited"`. `"auto"` is the backward-compatible default and ordinary rooms continue to use the existing mesh. The high-level client loads the limited protocol only when `topology: "limited"` is explicitly requested.
+
+| Mode | Activation | Media topology |
+|---|---|---|
+| Ordinary mesh | Room is not in `Media.webrtc.limitedTestRooms`; use `"auto"` or `"mesh"` | Existing participant mesh and allocator |
+| Limited shared tree | Room is in `limitedTestRooms`, has active finite limits, and clients use `"limited"` | Stable fanout-three membership tree plus direct links among active publishers |
+| Limited direct fallback | Also place the room in `limitedDirectRooms` | Each active publisher sends directly to room members; no relay tree |
+| Peer-to-peer webcast | `WebRTCWebcastClient` with publisher/receiver roles | One program distributed through the webcast donor tree |
+
+There is no ring mode. Limited tree rooms reuse the same donor planner as webcast. The stable membership backbone is independent of who currently has a microphone, camera, or screen grant, so speaker promotion does not rebuild the audience tree. Joins, departures, and failed links are repaired without creating a full participant mesh. In a healthy balanced tree, propagation depth grows logarithmically; failures or blocked links can require deeper repair paths.
+
+Limited mode is deliberately gated as a controlled-test mode. The server requires protocol 5, active finite audio/video limits, content read access, a single locked topology for the active room, and no more than 20 admitted members. Server-authoritative allocator grants—not browser media-enabled notifications—decide which sources may enter the topology.
+
+#### Limited-stage handoff
+
+When a participant is reserved to receive a microphone slot, the default 10-second prewarm keeps the existing tree route playing while direct receive candidates from current stage publishers connect. It does **not** grant the incoming participant a microphone early. Video is switched only after a decoded frame is available; audio uses a short overlap and crossfade. The browser commits the new route only after replacement succeeds, and a failed replacement leaves the old route intact.
+
+This is a make-before-break route change, not playback-rate adjustment or time stretching. By switching to current direct media before the microphone handoff, the incoming speaker sheds accumulated tree latency without speeding up the stream. Set `Media.webrtc.limitedStagePreserveDelay` to `true` to suppress those direct candidates and deliberately keep the participant's existing tree delay. That opt-in does not add a fixed delay or change slot timing.
+
+Microphone, camera, and display grants are independently budgeted. A missing `limits.screen` value defaults to the video budget; `0` disables display sharing. Queued display capture remains local until the server grant and matching topology arrive. Optional camera previews and frozen recent-speaker frames require explicit participant consent; screen frames are never retained.
 
 ### Livestreaming
 
@@ -40,7 +63,9 @@ Message types: `Media/presentation/show`, `Media/presentation/start`, `Media/pre
 
 ### Webcasting
 
-`Media/webcast` streams provide one-way broadcasting (simpler than WebRTC). `Media_Webcast` offers the standard fetch/create/getOrCreate pattern without waiting rooms or permission complexity. The `RTMPMediaServer.js` and `WebcastServer.js` handle the server-side streaming infrastructure.
+`Media/webcast` streams provide one-way peer-to-peer broadcasting. `Media_Webcast` offers the standard fetch/create/getOrCreate pattern without conference waiting-room or microphone-slot behavior. The `RTMPMediaServer.js` and `WebcastServer.js` handle the server-side streaming infrastructure.
+
+The webcast wire protocol retains its existing `publisher` and `receiver` roles. Only the designated publisher injects media. Receivers may relay that same program to downstream receivers, but relaying never gives them permission to publish their own microphone or camera. With the guarded webcast transform installed, receiver joins and departures use `WebcastTree.js` for stable fanout-three distribution and self-healing branch repair while preserving the existing `/broadcast` event names.
 
 ### Channels & Clips
 
@@ -60,7 +85,11 @@ Message types: `Media/presentation/show`, `Media/presentation/start`, `Media/pre
 
 ### Call Center
 
-`Media/calls/main` is a community-level stream (auto-created via `Streams.onInsert.community`) for managing incoming calls. The call center interface allows screeners to manage call participants and hosts to approve/reject callers.
+`Media/calls/main` is a community-level stream (auto-created via `Streams.onInsert.community`) for managing incoming calls. The newer `Media/webrtc/callCenter/client` and `Media/webrtc/callCenter/manager` tools relate per-caller waiting rooms through `Media/webrtc/callCenter/call`.
+
+Broadcast viewers do not request a microphone from the webcast tree. They click **Request to Join**, enter a private waiting room, and can chat with a host or screener. A manager may interview, mark approved, hold, decline, or accept the caller. Interview and approval are optional—the accept handler can admit directly. A user who already has `contribute` access sees **Go on Stage** and bypasses the call queue. Once admitted to the WebRTC stage, that room's normal microphone-slot queue and countdown apply; the audience remains a one-way broadcast tree.
+
+Call-center admission and conference topology selection are separate. `admitUserToRoom()` grants access but does not choose a transport. A caller entering a configured limited room must still start a protocol-5 client with `topology: "limited"`; the bundled call-center switch path currently uses the default `"auto"`, so deployments must wire limited topology into that stage-entry path before enabling this combination.
 
 ### Whiteboards
 
@@ -117,10 +146,45 @@ No custom tables. All data lives in Streams infrastructure — stream attributes
         "twilio": { "accountSid": "...", "apiKey": "...", "apiSecret": "...", "authToken": "..." },
         "access": { "feeds": { "admins": ["Media/admins", "Users/owners"] } },
         "feeds": { "anyoneNewFeed": false },
-        "clip": { "webrtc": { "relations": { "main": "Media/webrtc" } } }
+        "clip": { "webrtc": { "relations": { "main": "Media/webrtc" } } },
+        "webrtc": {
+            "limitedTestRooms": ["publisher_room"],
+            "limitedDirectRooms": [],
+            "limitedPreviewRooms": [],
+            "limitedShadowRooms": [],
+            "limitedStagePrewarmMs": 10000,
+            "limitedStagePreserveDelay": false
+        }
     },
     "Users": {
         "quotas": { "Media/webrtc": { "86400": { "": 10, "Users/owners": 1000 } } }
     }
 }
 ```
+
+Configuration room lists use the signaling key `${publisherId}_${roomId}`, shown as `publisher_room` above. A limited room also needs a finite `limits` attribute on its `Media/webrtc` stream, for example:
+
+```json
+{
+    "active": true,
+    "audio": 2,
+    "video": 4,
+    "screen": 3,
+    "minimalTimeOfUsingSlot": 20000,
+    "timeBeforeForceUserToDisconnect": 10000
+}
+```
+
+`limitedDirectRooms`, `limitedPreviewRooms`, and `limitedStagePreserveDelay` only refine rooms already admitted through `limitedTestRooms`. `limitedPreviewRooms` permits at most one extra consented transition camera preview; omit it when the configured video limit must remain strict. `limitedShadowRooms` observes eligible ordinary rooms for diagnostics without replacing their mesh transport.
+
+## Controlled-test Installation and Verification
+
+The guarded overlay currently targets Media base commit `a7c7abdff0adcf2c1ef6ce379b165bc6e01ae9ef`. Applying the overlay or cumulative patch adds the limited implementation, but intentionally does not overwrite six pinned upstream allocator, screen-control, and webcast files. Verify and apply those transforms from the Media root before configuring a limited room:
+
+```sh
+node tests/webrtc-limited/install.cjs --check
+node tests/webrtc-limited/install.cjs
+node --test tests/webrtc-limited/*.test.js
+```
+
+The installer validates every original Git blob before writing, refuses unrelated edits, and rolls back earlier writes if a later transform fails. Do not apply both an overlay ZIP and its cumulative patch. See [`tests/webrtc-limited/RELEASE.md`](tests/webrtc-limited/RELEASE.md) for browser fixtures, rollout, rollback, formulas, and current certification limits. Ordinary mesh, limited shared-tree, limited direct, and peer-to-peer webcast modes remain available.

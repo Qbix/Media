@@ -1,0 +1,6 @@
+'use strict';
+const fs=require('node:fs'),crypto=require('node:crypto'),vm=require('node:vm');
+const path='web/js/tools/webrtc/video.js',expected='7e3ac6dc0ca69fd298759e96a0191a4e83eb7bb3';
+function transform(source){let n=0;const output=source.replace(/if \(tool\.webrtcSignalingLib\.limits && \(tool\.webrtcSignalingLib\.limits\.video \|\| tool\.webrtcSignalingLib\.limits\.audio\)\) \{(?=\s*tool\.webrtcSignalingLib\.localMediaControls\.canITurnCameraOn\(\)\.then\(function \(result\) \{\s*turnScreensharingOn\(\);)/g,()=>{n++;return 'if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {';});if(n!==3)throw Error('Expected three screen-specific camera gates, got '+n);return output;}
+if(require.main===module){const source=fs.readFileSync(path),hash=crypto.createHash('sha1').update(`blob ${source.length}\0`).update(source).digest('hex');if(hash!==expected)throw Error('Unverified video controls revision: '+hash);const output=transform(source.toString('utf8'));new vm.Script(output,{filename:path});if(!process.argv.includes('--check'))fs.writeFileSync(path,output);console.log('Verified three screen-specific controls; ordinary camera requests unchanged');}
+module.exports={transform};
