@@ -1631,7 +1631,6 @@
                             let listItemInstance = this;
                             this.webrtcUserInstance = webrtcUserInstance;
                             this.participantInstance = webrtcUserInstance.participant;
-                            this.participantSources = [];
                             this.sceneItems = {};
                             this.listType = 'mainParticipantVideo';
                             this.itemEl = null;
@@ -1670,25 +1669,7 @@
                                 }
                             };
                             webrtcUserInstance.on('paramChanged', this.onUserParamChanged);
-                            this.toggleScreensharing = function () {
-                                let screensharingSources = listItemInstance.participantSources.filter(function (s) {
-                                    return s.sourceInstance.screenSharing ? true : false;
-                                });
-
-                                if (screensharingSources.length > 1) {
-                                    listItemInstance.screenIconEl.innerHTML = tool.icons.participantsEnabledScreenSource;
-                                    return;
-                                } else if (screensharingSources.length == 1) {
-                                    screensharingSources[0].toggleVisibility();
-
-                                    log('toggleScreensharing', screensharingSources[0].sourceInstance.active)
-                                    if (screensharingSources[0].sourceInstance.active) {
-                                        listItemInstance.screenIconEl.innerHTML = tool.icons.participantsEnabledScreenSource;
-                                    } else {
-                                        listItemInstance.screenIconEl.innerHTML = tool.icons.participantsDisabledScreenSource;
-                                    }
-                                }
-                            };
+                            
                             this.toggleAudio = function () {
                                 if (!listItemInstance.participantInstance.audioIsMuted) {
                                     listItemInstance.muteAudio();
@@ -1719,15 +1700,6 @@
                                 }
 
                             };
-                            Object.defineProperty(this, "sourceInstance", {
-                                get() {
-                                    for (let i in this.participantSources) {
-                                        if (!this.participantSources[i].sourceInstance.screenSharing) {
-                                            return this.participantSources[i].sourceInstance;
-                                        }
-                                    }
-                                }
-                            });
                         }
 
                         var sourceResizingEl = _allParticipantsListInstance.resizingElement = document.createElement('DIV');
@@ -1805,7 +1777,9 @@
                         function declareOrRefreshEventHandlers() {
                             var webrtcSignalingLib = tool.webrtcSignalingLib;
 
-                            tool.canvasComposer.on('sceneItemAdded', refreshList);
+                            tool.canvasComposer.on('sceneItemAdded', function () {
+                                refreshList();
+                            });
 
                             tool.eventDispatcher.on('beforeSwitchRoom', function (e) {
                                 declareOrRefreshEventHandlers();
@@ -1904,6 +1878,7 @@
                                 
                                 let listInstance = addParticipantItem(webrtcUser);
                                 _participantsList.push(listInstance);
+                                updateParticipantItem(listInstance);
                             }
 
                             //remvoe offline/disconnected users
@@ -1988,6 +1963,7 @@
                             audioBtnIcon.innerHTML = tool.icons.participantsDisabledMic;
                             audioBtnCon.appendChild(audioBtnIcon);
 
+                            log('ParticipantsList: audioBtnCon', audioBtnCon);
                             if (participantInstance.isLocal /*&& !Q.info.useTouchEvents*/) {
                                 /*listItemInstance.audioSettingsPopup = new PopupDialog(audioBtnCon, {
                                     content: [_audioTool.audioOutputListEl, _audioTool.audioinputListEl]
@@ -2050,9 +2026,6 @@
                             screenBtnIcon.className = 'live-editor-participants-item-icon live-editor-participants-item-screen-icon';
                             screenBtnIcon.innerHTML = tool.icons.participantsEnabledScreenSource;
                             screenBtnCon.appendChild(screenBtnIcon);
-                            let participantSourcesCon = document.createElement('DIV');
-                            participantSourcesCon.className = 'live-editor-participants-item-sources';
-                            screenBtnIcon.addEventListener('click', listItemInstance.toggleScreensharing);
 
                             let visibilityBtnCon = document.createElement('DIV');
                             visibilityBtnCon.className = 'live-editor-participants-item-btn live-editor-participants-item-visibility-btn';
@@ -2071,7 +2044,6 @@
                             listItemInstance.itemEl = participantItemContainer;
                             listItemInstance.visibilityIconEl = visibilityBtnIcon;
                             listItemInstance.audioIconEl = audioBtnIcon;
-                            listItemInstance.sourcesContainerEl = participantSourcesCon;
                             listItemInstance.screenIconEl = screenBtnIcon;
 
                             visibilityBtnCon.addEventListener('click', function(){
@@ -2132,8 +2104,6 @@
                                 }
                             );
 
-                            updateParticipantItem(participantInstance);
-
                             return listItemInstance;
                         }
 
@@ -2192,133 +2162,16 @@
 
                             if(!item) return;
                             
-                            var participant = item.participantInstance;
-                            var webrtcSources = _allParticipantsListInstance.sceneItemInstance.getParticipantSceneItems(participant);
-
-                            //remove inactive source
-                            for(let i = item.participantSources.length - 1; i >= 0; i--) {
-                                let sourceIsRemoved = true;
-                                for (let c in webrtcSources) {
-                                    if(item.participantSources[i].sourceInstance == webrtcSources[c]) {
-                                        sourceIsRemoved = false;
-                                        break;
-                                    }
-                                }
-                                if(sourceIsRemoved) {
-                                    if(item.participantSources[i].sourceEl != null && item.participantSources[i].sourceEl.parentElement != null) {
-                                        item.participantSources[i].sourceEl.parentElement.removeChild(item.participantSources[i].sourceEl);
-                                    }
-                                    item.participantSources.splice(i, 1);
-                                }
-                            }
-
-                            let numberOfScreensharings = 0;
-                            //add new source to sources list under participant
-                            for (let i in webrtcSources) {
-
-                                item.sceneItems[webrtcSources[i].purpose] = webrtcSources[i];
-                                if(webrtcSources[i].screenSharing) {
-                                    let sourceExists = item.participantSources.filter(function (source) {
-                                        return source.sourceInstance == webrtcSources[i];
-                                    })[0];
-
-                                    numberOfScreensharings++;
-                                    
-                                    if(sourceExists) continue;
-                                    let screensharingSourceCon = document.createElement('DIV');
-                                    screensharingSourceCon.className = 'live-editor-participants-list-source';
-                                    screensharingSourceCon.dataset.sourceId = webrtcSources[i].id;
-
-                                    let sourceDescription = document.createElement('DIV');
-                                    sourceDescription.className = 'live-editor-participants-list-source-desc';
-                                    screensharingSourceCon.appendChild(sourceDescription);
-
-                                    let sourceDescriptionIcon = document.createElement('DIV');
-                                    sourceDescriptionIcon.className = 'live-editor-participants-list-source-icon';
-                                    sourceDescriptionIcon.innerHTML = tool.icons.participantsEnabledScreenSource;
-                                    sourceDescription.appendChild(sourceDescriptionIcon);
-
-                                    let sourceDescriptionText = document.createElement('DIV');
-                                    sourceDescriptionText.className = 'live-editor-participants-list-source-text';
-                                    sourceDescriptionText.innerHTML = 'Screen';
-                                    sourceDescription.appendChild(sourceDescriptionText);
-
-                                    let sourceVisibilityIcon = document.createElement('DIV');
-                                    sourceVisibilityIcon.className = 'live-editor-participants-list-source-visibility';
-                                    sourceVisibilityIcon.innerHTML = tool.icons.visible;
-                                    screensharingSourceCon.appendChild(sourceVisibilityIcon);
-
-                                    item.sourcesContainerEl.appendChild(screensharingSourceCon);
-
-                                    let listInstance = new AdditionalListItem(webrtcSources[i]);
-                                    listInstance.sourceEl = screensharingSourceCon;
-                                    listInstance.visibilityIconEl = sourceVisibilityIcon;
-                                    item.participantSources.push(listInstance);
-
-                                    sourceVisibilityIcon.addEventListener('click', listInstance.toggleVisibility);
-
-                                } else {
-                                    let sourceExists = item.participantSources.filter(function (source) {
-                                        return source.sourceInstance == webrtcSources[i];
-                                    })[0];
-                                    
-                                    if(sourceExists) continue;
-
-                                    let listInstance = new AdditionalListItem(webrtcSources[i]);
-                                    item.participantSources.push(listInstance);
-                                }
-                            }
-
                             item.switchVisibilityIcon(item.webrtcUserInstance.params.visible !== false);
 
                             if(!item.participantInstance.isLocal) {
-                                if (!item.screensharingsPopup) {
-                                    //log('make screensharingsPopup 2', numberOfScreensharings);
-                                    if (numberOfScreensharings > 1) {
-                                        //log('make screensharingsPopup 3');
-
-                                        /*item.screensharingsPopup = new PopupDialog(item.screenIconEl.parentElement, {
-                                            className: 'live-editor-participants-item-screen-btn-popup',
-                                            content: item.sourcesContainerEl
-                                        })*/
-                                        Q.activate(
-                                            Q.Tool.setUpElement(
-                                                item.screenIconEl.parentElement,
-                                                "Media/webrtc/popupDialog",
-                                                {
-                                                    className: 'live-editor-participants-item-screen-btn-popup',
-                                                    content: item.sourcesContainerEl
-                                                }
-                                            ),
-                                            {},
-                                            function () {
-                                                item.screensharingsPopup = this;
-                                            }
-                                        );
-                                    }
-                                } else if (item.screensharingsPopup) {
-                                    if (numberOfScreensharings < 2) {
-                                        item.screensharingsPopup.destroy();
-                                    }
-                                }
-
-                                if(item.sourcesContainerEl.childNodes.length == 0) {
-                                    item.screenIconEl.parentElement.style.display = 'none';
-                                    /*let noScreensharingTextCon = document.createElement('DIV');
-                                    noScreensharingTextCon.className = 'live-editor-participants-list-no-screensharing';
-                                    noScreensharingTextCon.innerHTML = 'No screensharings';
-                                    item.sourcesContainerEl.appendChild(noScreensharingTextCon);*/
-                                } else {
-                                    item.screenIconEl.parentElement.style.display = '';
-                                    /*let noScreensharingTextCon =  item.sourcesContainerEl.querySelector('.live-editor-participants-list-no-screensharing');
-                                    if(noScreensharingTextCon && noScreensharingTextCon.parentElement) noScreensharingTextCon.parentElement.removeChild(noScreensharingTextCon);*/
-                                }
-
                                 if(!item.participantInstance.audioIsMuted) {
                                     item.audioIconEl.innerHTML = tool.icons.participantsEnabledMic;
                                 } else {
                                     item.audioIconEl.innerHTML = tool.icons.participantsDisabledMic;
                                 }
+                            } else {
+                                updateLocalControlsButtonsState();
                             }
                             
                         }
@@ -2332,37 +2185,19 @@
 
                                 let listItemInstance = _participantsList[i];
                                 var localParticipant = tool.webrtcSignalingLib.localParticipant();
-                                var localMediaControls = tool.webrtcSignalingLib.localMediaControls;
-    
-                                var enabledVideoTracks = localParticipant.tracks.filter(function (t) {
-                                    return t.kind == 'video' && t.mediaStreamTrack != null && t.mediaStreamTrack.enabled;
-                                }).length;
-    
-                                if (_webrtcUserInterface.getOptions().audioOnlyMode) {
+
+                                if (!localParticipant.localMediaControlsState.camera || _webrtcUserInterface.getOptions().audioOnlyMode) {
                                     //log('updateLocalControlsButtonsState v1');
                                     listItemInstance.videoIconEl.innerHTML = tool.icons.participantsDisabledCamera;
-                                } else if (enabledVideoTracks == 0 && tool.webrtcSignalingLib.localParticipant().videoStream == null) {
-                                    //log('updateLocalControlsButtonsState v2');
-                                    listItemInstance.videoIconEl.innerHTML = tool.icons.participantsDisabledCamera;
-                                } else if (!localMediaControls.cameraIsEnabled()) {
-                                    //log('updateLocalControlsButtonsState v3');
-                                    listItemInstance.videoIconEl.innerHTML = tool.icons.participantsDisabledCamera;
-                                } else if (localMediaControls.cameraIsEnabled()) {
+                                } else {
                                     //log('updateLocalControlsButtonsState v4');
                                     listItemInstance.videoIconEl.innerHTML = tool.icons.participantsEnabledCamera;
                                 }
     
-                                var enabledAudioTracks = localParticipant.tracks.filter(function (t) {
-                                    return t.kind == 'audio' && t.mediaStreamTrack != null && t.mediaStreamTrack.enabled;
-                                }).length;
-    
-                                if (enabledAudioTracks == 0 && tool.webrtcSignalingLib.localParticipant().audioStream == null) {
+                                if (!localParticipant.localMediaControlsState.mic) {
                                     //log('updateLocalControlsButtonsState a1');
                                     listItemInstance.audioIconEl.innerHTML = tool.icons.participantsDisabledMic;
-                                } else if (!localMediaControls.micIsEnabled()) {
-                                    //log('updateLocalControlsButtonsState a2');
-                                    listItemInstance.audioIconEl.innerHTML = tool.icons.participantsDisabledMic;
-                                } else if (localMediaControls.micIsEnabled()) {
+                                } else {
                                     //log('updateLocalControlsButtonsState a3');
                                     listItemInstance.audioIconEl.innerHTML = tool.icons.participantsEnabledMic;
                                 }

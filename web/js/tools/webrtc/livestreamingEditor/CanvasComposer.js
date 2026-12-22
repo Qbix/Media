@@ -1037,7 +1037,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             for (let v in participants) {
                 let participant = participants[v];
                 //log('updateWebRTCCanvasLayout renderedTracks', renderedTracks)
-
+                audioComposer.checkAndUpdateUsersAudio(participant);
                 let cameraTracks = participant.getTracksByPurpose('regularVideo');
                 let screenTracks = participant.getTracksByPurpose('screenVideo');
 
@@ -3196,6 +3196,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         var WebRTCAudioSource = function (participant) {
             let thisInstance = this;
+            this.id = generateId();
             this.kind = null;
             this.participant = participant;
             this.name = participant.username;
@@ -3251,10 +3252,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             this.eventDispatcher = new EventSystem();
             //the listener removes itself when it fires for a source that was replaced or whose track ended
             let onParticipantInfoUpdated = function () {
-                let track = thisInstance.mediaStreamTrack;
-                //only remote audio sources are registered in _webrtcAudioConnectedToDest
-                let replaced = track && !participant.isLocal && _webrtcAudioConnectedToDest[track.id] !== thisInstance;
-                if(track && (track.readyState == 'ended' || replaced)) {
+                if(!_sources.has(thisInstance.id)) {
                     participant.eventDispatcher.off('participantInfoUpdated', onParticipantInfoUpdated);
                     return;
                 }
@@ -3354,6 +3352,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         function addSource(newSource, scene) {
             log('addSource audio', newSource, newSource.participant, getOptions().liveStreaming)
+            console.log('addSource audio')
+            console.trace();
             var scene = scene || _activeScene;
 
             if (audioContext == null) {
@@ -3361,25 +3361,20 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
 
             if(newSource.sourceType == 'webrtcaudio') {
+                console.log('addSource webrtcaudio')
                 //webrtc audio sources is not scene specific sources, they are like global audio sources;
-                let participant = newSource.participant;
-                log('addSource audio: if1', participant, participant.tracks)
+                
+                let track = newSource.track;
 
-                let audioTracks = participant.tracks.filter(function (trackObj) {
-                    return trackObj.kind == 'audio' && trackObj.mediaStreamTrack.muted != true && trackObj.mediaStreamTrack.enabled == true
-                    && trackObj.mediaStreamTrack.readyState != 'ended'
-                    && trackObj.stream.active; 
-                });
-                log('addSource audio: audioTracks', audioTracks.length)
-
-                if(audioTracks.length == 0) return null;
-
-                let existing = _webrtcAudioConnectedToDest[audioTracks[0].mediaStreamTrack.id];
-                if(existing) {
-                    log('addSource audio: audioTracks: track with such id already exists')
+                let existing = null;
+                for (let [id, source] of _sources) {
+                    if (source.sourceType == 'webrtcaudio' && source.mediaStreamTrack.id == track.mediaStreamTrack.id) {
+                        existing = true;
+                        break;
+                    }
                 }
 
-                if(existing && existing.mediaStreamTrack.readyState != 'ended' && existing.mediaStream.active) {
+                if(existing) {
                     log('addSource audio: audioTracks: already connected', audioTracks.length)
 
                     //audio stream already connected to main canvas stream
@@ -3387,13 +3382,15 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
 
                 log('addSource audio: if1.1')
-                var newAudio = new WebRTCAudioSource(participant);
-                newAudio.track = audioTracks[0];
-                newAudio.mediaStream = audioTracks[0].stream;//.clone();
-                newAudio.mediaStreamTrack = audioTracks[0].mediaStreamTrack;
-                newAudio.participant = participant;
+                var newAudio = new WebRTCAudioSource(track.participant);
+                newAudio.track = track;
+                newAudio.mediaStream = track.stream;//.clone();
+                newAudio.mediaStreamTrack = track.mediaStreamTrack;
+                newAudio.participant = track.participant;
 
-                if(!newSource.participant.isLocal) {
+                _sources.set(newAudio.id, newAudio)
+
+                if(!track.participant.isLocal) {
                     log('addSource audio: webrtc', audioContext.state, audioContext)
 
                     if(this.gainNode == null && this.analyserNode == null) {
@@ -3410,7 +3407,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     var connectAudio = function () {
                         const source = audioContext.createMediaStreamSource(newAudio.mediaStream);
                         source.connect(newAudio.gainNode);
-                        _webrtcAudioConnectedToDest[audioTracks[0].mediaStreamTrack.id] = newAudio;
+                        _webrtcAudioConnectedToDest[track.mediaStreamTrack.id] = newAudio;
                     }
 
                     connectAudio();
@@ -3421,7 +3418,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                             return array.reduce((a, b) => a + b) / array.length
                         }
                         let history = newAudio.averageHistory;
-                        log('webrtc audio status: participant', participant.username);
+                        log('webrtc audio status: participant', track.participant.username);
                         log('webrtc audio status: average', getAverage(history));
                         log('webrtc audio status: trackInfo', newAudio.mediaStreamTrack.muted, newAudio.mediaStreamTrack.enabled);
 
@@ -3429,10 +3426,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                             setTimeout(soundCheck, 5000);
                         } 
                     }
-                    //setTimeout(soundCheck, 5000);
-
-                    //let newStream = audioContext.createMediaStreamSource(newAudio.mediaStream);
-                    //newStream.connect(_dest)
                 }
                 scene.webrtcAudioSources.splice(0, 0, newAudio)
                 return newAudio;
@@ -3622,6 +3615,37 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             };
         }
 
+        function checkAndUpdateUsersAudio(participant) {
+            let audioTracks = participant.audioTracks();
+
+            if (audioTracks.length == 0) {
+                return;
+            }
+
+            function addTrack(track) {
+                let existing = false;
+                for (let [id, source] of _sources) {
+                    if (source.sourceType == 'webrtcaudio' && source.mediaStreamTrack.id == track.mediaStreamTrack.id) {
+                        existing = true;
+                        break;
+                    }
+                }
+                if (existing) {
+                    return
+                }
+
+                console.log('checkAndUpdateUsersAudio addTrack', track)
+                addSource({
+                    sourceType: 'webrtcaudio',
+                    track: track
+                });
+            }
+
+            for (let r in audioTracks) {
+                addTrack(audioTracks[r]);
+            }
+        }
+
         function mix(recreate) {
             log('audioComposer: mix', audioContext?.state);
             if (audioContext == null || recreate) {
@@ -3658,31 +3682,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                         return;
                     }
 
-                    if(eventName == 'trackUnmuted') {
-                        return;
-                    }
-
-                    let audioTracks = participant.tracks.filter(function (trackObj) {
-                        return trackObj.kind == 'audio'
-                        && trackObj.mediaStreamTrack.enabled != false
-                        && trackObj.mediaStreamTrack.readyState != 'ended'; 
-                    });
-
-                    if(audioTracks.length == 0) {
-                        return;
-                    }
-                    let participantsAudioSourse = addSource({
-                        sourceType: 'webrtcaudio',
-                        participant: e.participant
-                    });
-
-                    for(let i in _activeScene.sources) {
-                        if(_activeScene.sources[i].participant == e.participant && !_activeScene.sources[i].screenSharing) {
-                            _activeScene.sources[i].audioSource = participantsAudioSourse;
-                            break;
-                        }
-                    }
-
+                    checkAndUpdateUsersAudio(participant);
                 }
 
                 tool.eventDispatcher.on('beforeSwitchRoom', declareOrRefreshEventHandlers);
@@ -3837,6 +3837,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             getContext: function () {
                 return audioContext;
             },
+            checkAndUpdateUsersAudio: checkAndUpdateUsersAudio,
             addGlobalAudioSource: addGlobalAudioSource,
             addSource: addSource,
             removeSource: removeSource,
@@ -5039,7 +5040,7 @@ function WebRTCStreamSource(webrtcUser) {
     //sources are dropped from the layout in many places, so the listener removes itself
     //when it fires for a source that is no longer in its group
     let onParticipantInfoUpdated = function () {
-        if (thisInstance.parentGroup && thisInstance.parentGroup.sources.indexOf(thisInstance) == -1) {
+        if (!_sources.has(thisInstance.id)) {
             participant.eventDispatcher.off('participantInfoUpdated', onParticipantInfoUpdated);
             return;
         }

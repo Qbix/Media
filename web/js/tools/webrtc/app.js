@@ -5918,8 +5918,6 @@ Q.Media.WebRTCRoomClient = function app(options){
 
         }
 
-        /*removes track from each peer connections but keeps audio track active. We need to left mediatrack active
-        to keep mic premissions active to avoid autoplay issues*/
         function disableAudioTracks() {
             log('disableAudioTracks START')
             if(micIsDisabled) return;
