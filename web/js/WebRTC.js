@@ -2269,7 +2269,7 @@
 
                         } else {
                             if (participant.localMediaControlsState.screen) {
-                                if (screen.videoTrack.active === false) {
+                                if (screen.videoTrack && screen.videoTrack.active === false) {
                                     screensRendering.toggleLoader('muted', screen);
                                 } else {
                                     screensRendering.toggleLoader(null, screen);
