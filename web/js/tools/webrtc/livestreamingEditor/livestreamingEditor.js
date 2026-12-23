@@ -2081,7 +2081,7 @@
                                         listItemInstance.screenIconEl.parentElement,
                                         "Media/webrtc/popupDialog",
                                         {
-                                            content: [listItemInstance.sourcesContainerEl, _videoTool.videoinputListEl],
+                                            content: _videoTool.videoinputListEl,
                                             className: 'live-editor-participants-item-screen-btn-popup'
                                         }
                                     ),
