@@ -1630,7 +1630,10 @@
                         function ListItem(webrtcUserInstance, groupSceneitem) {
                             let listItemInstance = this;
                             this.webrtcUserInstance = webrtcUserInstance;
-                            this.participantInstance = webrtcUserInstance.participant;
+                            // the WebRTCUser may be moved to a new participant object (reconnect), so always read it from there
+                            Object.defineProperty(this, 'participantInstance', {
+                                get() { return webrtcUserInstance.participant; }
+                            });
                             this.sceneItems = {};
                             this.listType = 'mainParticipantVideo';
                             this.itemEl = null;
@@ -1781,6 +1784,11 @@
                                 refreshList();
                             });
 
+                            //participant joined, left or came back after a reconnect
+                            tool.canvasComposer.on('webrtcUsersChanged', function (e) {
+                                if (e.groupSource == groupSceneItem.source) refreshList();
+                            });
+
                             tool.eventDispatcher.on('beforeSwitchRoom', function (e) {
                                 declareOrRefreshEventHandlers();
                             });
@@ -1871,9 +1879,10 @@
                                 _participantsList = [];
                             }
 
+                            //list items are matched by WebRTCUser, not by participant/sid (both can change on reconnect)
                             for (let [key, webrtcUser] of groupSceneItem.source.webrtcUsers) {
                                 if(_participantsList.findIndex(function (p) { 
-                                    return p.participantInstance == webrtcUser.participant;
+                                    return p.webrtcUserInstance == webrtcUser;
                                 }) != -1) continue;
                                 
                                 let listInstance = addParticipantItem(webrtcUser);
@@ -1883,7 +1892,7 @@
 
                             //remvoe offline/disconnected users
                             for (let i = _participantsList.length - 1; i >= 0; i--) {
-                                if(!groupSceneItem.source.webrtcUsers.has(_participantsList[i].participantInstance.sid)) {
+                                if(groupSceneItem.source.webrtcUsers.get(_participantsList[i].webrtcUserInstance.id) != _participantsList[i].webrtcUserInstance) {
                                     _participantsList[i].remove()
                                 }
                             }
@@ -2156,7 +2165,7 @@
                                 item = participantOrListItem;
                             } else {
                                 item = _participantsList.filter(function (listItem) {
-                                    return listItem.participantInstance.sid == participantOrListItem.sid;
+                                    return listItem.participantInstance == participantOrListItem;
                                 })[0];
                             }
 

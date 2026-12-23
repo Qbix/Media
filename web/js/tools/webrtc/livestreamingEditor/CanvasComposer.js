@@ -15,8 +15,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     var _scenes = [];
     var _activeScene = null;
     var _sources = new Map();
-    var _webrtcUsers = new Map();
-    var _participantOrder = [];
+    var _participantOrder = []; // WebRTCUser ids in the order participants joined (global for all webrtc groups)
     
     var _defaultScene = null;
     var _globalAudioSources = [];
@@ -1030,198 +1029,173 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
         }
 
+        // how long a participant who left keeps its WebRTCUser (settings, place in the order) for a possible return
+        const DEPARTED_WEBRTC_USER_TTL = 10 * 60 * 1000;
+
+        /*
+         * Keeps groupSourceInstance.webrtcUsers in sync with the room.
+         * A WebRTCUser has its own id; participant.sid is never used as an identity, because it changes when a
+         * participant reconnects. An existing WebRTCUser is found by:
+         *  1. the participant object: after a short reconnect app.js keeps the same object and only changes its sid;
+         *  2. the full identity ("userId\tjoinTime", one per device session) of a participant that went offline or
+         *     left: after a longer reconnect app.js creates a new participant object for the same device session.
+         * Never by user id alone: one user may be connected from several devices.
+         */
         function updateWebRTCSourcesList(groupSourceInstance) {
-            var participants = tool.webrtcSignalingLib.roomParticipants(true);
+            var participants = tool.webrtcSignalingLib.roomParticipants(true); // includes offline participants
+            let changed = false;
 
-            //create canvas screens/streams for new participants
-            for (let v in participants) {
-                let participant = participants[v];
-                //log('updateWebRTCCanvasLayout renderedTracks', renderedTracks)
+            for (let participant of participants) {
                 audioComposer.checkAndUpdateUsersAudio(participant);
-                let cameraTracks = participant.getTracksByPurpose('regularVideo');
-                let screenTracks = participant.getTracksByPurpose('screenVideo');
+                if (participant.online === false) continue;
 
-                
-
-                if (groupSourceInstance.webrtcUsers.has(participant.sid)) {
-                    let webrtcUser = groupSourceInstance.webrtcUsers.get(participant.sid);
-                    if(cameraTracks[0]) webrtcUser.sources.camera.htmlVideoEl = cameraTracks[0] ? cameraTracks[0].trackEl : null;
-                    if(screenTracks[0]) webrtcUser.sources.screen.htmlVideoEl = screenTracks[0] && screenTracks[0].trackEl ? screenTracks[0].trackEl : participant.avatar.image;
-                    continue;
+                let webrtcUser = findWebRTCUser(groupSourceInstance, participant, participants);
+                if (!webrtcUser) webrtcUser = createWebRTCUser(groupSourceInstance, participant);
+                if (!groupSourceInstance.webrtcUsers.has(webrtcUser.id)) {
+                    attachWebRTCUser(groupSourceInstance, webrtcUser);
+                    changed = true;
                 }
-                let newUser = new WebRTCUser(participant);
-                groupSourceInstance.webrtcUsers.set(participant.sid, newUser);
-                newUser.on('paramChanged', function (e) {
-                    if (e.key === 'visible') relayoutActiveGroupItems(groupSourceInstance);
-                });
-
-                let videoStreamSource = newUser.sources.camera = new WebRTCStreamSource(newUser);
-                videoStreamSource.kind = 'video';
-                videoStreamSource.purpose = 'camera';
-                videoStreamSource.name = participant.username;
-                videoStreamSource.track = cameraTracks[0];
-                videoStreamSource.mediaStream = cameraTracks[0] ? cameraTracks[0].stream : null;
-                videoStreamSource.htmlVideoEl = cameraTracks[0] ? cameraTracks[0].trackEl : participant.avatar.image;
-                videoStreamSource.active = true;
-                videoStreamSource.screenSharing = false;
-                _sources.set(videoStreamSource.id, videoStreamSource)
-
-                let screenStreamSource = newUser.sources.screen = new WebRTCStreamSource(newUser);
-                screenStreamSource.kind = 'video';
-                screenStreamSource.purpose = 'screen';
-                screenStreamSource.params.flip = false;
-                screenStreamSource.screenSharing = true;
-                screenStreamSource.name = participant.username + ' (screen)';
-                screenStreamSource.track = screenTracks[0];
-                screenStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
-                screenStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : participant.avatar.image;
-                screenStreamSource.active = true;
-                _sources.set(screenStreamSource.id, screenStreamSource)
-
-                let audioStreamSource = newUser.sources.audio = new WebRTCStreamSource(newUser);
-                audioStreamSource.kind = 'audio';
-                audioStreamSource.purpose = 'audio';
-                audioStreamSource.params.flip = false;
-                audioStreamSource.screenSharing = true;
-                audioStreamSource.name = participant.username + ' (screen)';
-                audioStreamSource.track = screenTracks[0];
-                audioStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
-                audioStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : null;
-                audioStreamSource.active = true;
-                _sources.set(audioStreamSource.id, audioStreamSource)
-
-                //add audio of user if still not added
-                /* audioComposer.addSource({
-                    sourceType: 'webrtcaudio',
-                    participant: participant
-                }, webrtcGroupSource.scene); */
+                updateWebRTCUserTracks(webrtcUser);
             }
 
-            for (let [key, source] of _sources) {
-                if(source.sourceType != 'webrtc') continue;
-                let participant = source.participant;
-                //if participant is offline, remove those track from canvas
-                if (participant.online == false) {
-                    _sources.delete(key);
-                    groupSourceInstance.webrtcUsers.delete(participant.sid);
-                    //log('updateWebRTCCanvasLayout participant.online == false: REMOVE ALL TRACKS')
-                    continue;
+            // participants that went offline or left the room
+            for (let [id, webrtcUser] of groupSourceInstance.webrtcUsers) {
+                if (isParticipantGone(webrtcUser.participant, participants)) {
+                    detachWebRTCUser(groupSourceInstance, webrtcUser);
+                    changed = true;
                 }
             }
+            pruneDepartedWebRTCUsers(groupSourceInstance);
 
-
-            updateParticipantOrder();
-
-            /* for (let v in participants) {
-                //get those tracks of participant that are rendered currently on canvas
-                let renderedTracks = [];
-                for (let j in allWebRTCSources) {
-                    if (allWebRTCSources[j].participant == participant) {
-                        renderedTracks.push(allWebRTCSources[j])
-                    }
-                }
-    
-                let videoTracks = participant.tracks.filter(function (trackObj) {
-                    return trackObj.kind == 'video' && !(trackObj.mediaStreamTrack.enabled == false || trackObj.mediaStreamTrack.readyState == 'ended' || trackObj.stream.active == false);
-                });
-    
-                //check if all currently rendered video tracks of the user are still active (readyState is not "ended" etc.)
-                //and if not - remove this track from canvas or replace it with audio+avatar
-                for (let t = allWebRTCSources.length - 1; t >= 0; t--) {
-                    if (allWebRTCSources[t].participant == participant && allWebRTCSources[t].kind == 'video') {
-                        let trackIsAcite = videoTracks.indexOf(allWebRTCSources[t].track) != -1;
-                        if (!trackIsAcite) {
-                            if (!allWebRTCSources[t].mainStream) {
-                                allWebRTCSources.splice(t, 1);
-                            } else {
-                                allWebRTCSources[t].kind = 'audio';
-                            }
-                        }
-                    }
-                }
-    
-                //if user doesn't have any video tracks, skip him (he will still have video+audio visualization on the canvas)
-                if (videoTracks.length == 0) {
-                    continue;
-                }
-    
-                //check if all users's active video tracks are rendered on canvas; if not - add this track on canvas by 
-                //replacing current avatar+audio visualization with video track, or, if it's screensharing - by adding additional video 
-                //on canvas because there should be scrensharing video and the avatar/camera video of the user who's this screensharing is
-                for (let t in videoTracks) {
-                    let videoIsRendered = false;
-                    for (let r in renderedTracks) {
-                        if (renderedTracks[r].track && renderedTracks[r].track == videoTracks[t]) {
-                            videoIsRendered = true;
-                        }
-                    }
-    
-                    if (videoIsRendered) {
-                        continue;
-                    }
-    
-                    //add additional video if this track is screensharing
-                    if (videoTracks[t].screensharing) {
-                        let canvasStream = new WebRTCStreamSource(participant, webrtcGroupSource);
-                        canvasStream.kind = 'video';
-                        canvasStream.name = canvasStream.name + '(screen)';
-                        canvasStream.track = videoTracks[t];
-                        canvasStream.mediaStream = videoTracks[t].stream;
-                        canvasStream.htmlVideoEl = videoTracks[t].trackEl;
-                        canvasStream.active = true;
-                        canvasStream.screenSharing = true;
-                        canvasStream.params.flip = false;
-    
-                        allWebRTCSources.push(canvasStream)
-                    } else {
-    
-                        //switch default source from audio to video type
-                        for (let r in renderedTracks) {
-                            if (renderedTracks[r].mainStream) {
-                                renderedTracks[r].kind = 'video';
-                                renderedTracks[r].track = videoTracks[t];
-                                renderedTracks[r].mediaStream = videoTracks[t].stream;
-                                renderedTracks[r].htmlVideoEl = videoTracks[t].livestreamVideoProcessor && videoTracks[t].livestreamVideoProcessor.processedTrack ? videoTracks[t].livestreamVideoProcessor.processedTrack.trackEl : videoTracks[t].trackEl;
-                                renderedTracks[r].parentGroup = webrtcGroupSource;
-                                renderedTracks[r].active = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            } */
-
-            /* //if filtered video should be rendered on canvas, then replace current (not filtered) with filtered videos
-            for(let y in allWebRTCSources) {
-                if(!allWebRTCSources[y].track || allWebRTCSources[y].track.kind != 'video') continue;
-                if(!allWebRTCSources[y].track.livestreamVideoProcessor || Object.keys(allWebRTCSources[y].track.livestreamVideoProcessor.appliedFilters).length == 0) continue;
-    
-                let participant = allWebRTCSources[y].participant;
-                let mediaProcessorInfo = allWebRTCSources[y].track.livestreamVideoProcessor;
-                if(allWebRTCSources[y].htmlVideoEl == mediaProcessorInfo.processedTrack.trackEl) continue;
-                allWebRTCSources[y].htmlVideoEl = mediaProcessorInfo.processedTrack.trackEl;
-                allWebRTCSources[y].htmlVideoEl.play();
-    
-                let trackInstance = allWebRTCSources[y].track;
-                let source = allWebRTCSources[y];
-                mediaProcessorInfo.videoProcessorTrack.eventDispatcher.on('stop', function () {
-                    source.htmlVideoEl = trackInstance.trackEl;
-                    source.htmlVideoEl.play();
-                })
-            } 
-    
-            webrtcGroupSource.sources = allWebRTCSources;*/
+            if (changed) _eventDispatcher.dispatch('webrtcUsersChanged', { groupSource: groupSourceInstance });
         }
 
-
-        //for now, order of participants is global
-        function updateParticipantOrder() {
-            var participants = tool.webrtcSignalingLib.roomParticipants(true);
-            for(let participant of participants) {
-                if(_participantOrder.indexOf(participant.sid) !== -1) continue;
-                _participantOrder.push(participant.sid);
-            } 
+        function isParticipantGone(participant, participants) {
+            return participant.online === false || participants.indexOf(participant) === -1;
         }
+
+        function findWebRTCUser(groupSourceInstance, participant, participants) {
+            // 1. same participant object (its sid may have changed)
+            let webrtcUser = groupSourceInstance.webrtcUsersByParticipant.get(participant);
+            if (webrtcUser && webrtcUser.participant === participant) return webrtcUser;
+
+            // 2. same device session, new participant object; only take over a user whose participant is gone,
+            //    so two live participants never share one WebRTCUser
+            if (participant.identity == null) return null;   // identity not known yet: treated as a new participant
+            let candidates = [...groupSourceInstance.webrtcUsers.values()];
+            for (let departed of groupSourceInstance.departedWebrtcUsers.values()) candidates.push(departed.webrtcUser);
+            for (let candidate of candidates) {
+                if (candidate.participant === participant || candidate.participant.identity !== participant.identity) continue;
+                if (!isParticipantGone(candidate.participant, participants)) continue;
+                candidate.bindParticipant(participant);
+                groupSourceInstance.webrtcUsersByParticipant.set(participant, candidate);
+                return candidate;
+            }
+            return null;
+        }
+
+        function createWebRTCUser(groupSourceInstance, participant) {
+            let newUser = new WebRTCUser(participant);
+            groupSourceInstance.webrtcUsersByParticipant.set(participant, newUser);
+            newUser.on('paramChanged', function (e) {
+                if (e.key === 'visible') relayoutActiveGroupItems(groupSourceInstance);
+            });
+
+            let cameraTracks = participant.getTracksByPurpose('regularVideo');
+            let screenTracks = participant.getTracksByPurpose('screenVideo');
+            let avatarImage = participant.avatar ? participant.avatar.image : null;
+
+            let videoStreamSource = newUser.sources.camera = new WebRTCStreamSource(newUser);
+            videoStreamSource.kind = 'video';
+            videoStreamSource.purpose = 'camera';
+            videoStreamSource.name = participant.username;
+            videoStreamSource.track = cameraTracks[0];
+            videoStreamSource.mediaStream = cameraTracks[0] ? cameraTracks[0].stream : null;
+            videoStreamSource.htmlVideoEl = cameraTracks[0] ? cameraTracks[0].trackEl : avatarImage;
+            videoStreamSource.active = true;
+            videoStreamSource.screenSharing = false;
+
+            let screenStreamSource = newUser.sources.screen = new WebRTCStreamSource(newUser);
+            screenStreamSource.kind = 'video';
+            screenStreamSource.purpose = 'screen';
+            screenStreamSource.params.flip = false;
+            screenStreamSource.screenSharing = true;
+            screenStreamSource.name = participant.username + ' (screen)';
+            screenStreamSource.track = screenTracks[0];
+            screenStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
+            screenStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : avatarImage;
+            screenStreamSource.active = true;
+
+            let audioStreamSource = newUser.sources.audio = new WebRTCStreamSource(newUser);
+            audioStreamSource.kind = 'audio';
+            audioStreamSource.purpose = 'audio';
+            audioStreamSource.params.flip = false;
+            audioStreamSource.screenSharing = true;
+            audioStreamSource.name = participant.username + ' (screen)';
+            audioStreamSource.track = screenTracks[0];
+            audioStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
+            audioStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : null;
+            audioStreamSource.active = true;
+
+            newUser.tracksStale = false;
+            return newUser;
+        }
+
+        // (re)add a user to the group: new participant, or one that came back
+        function attachWebRTCUser(groupSourceInstance, webrtcUser) {
+            groupSourceInstance.webrtcUsers.set(webrtcUser.id, webrtcUser);
+            groupSourceInstance.departedWebrtcUsers.delete(webrtcUser.id);
+            for (let purpose in webrtcUser.sources) {
+                let source = webrtcUser.sources[purpose];
+                if (source) _sources.set(source.id, source);
+            }
+            if (_participantOrder.indexOf(webrtcUser.id) === -1) _participantOrder.push(webrtcUser.id); // a returning user keeps its place
+        }
+
+        // participant went offline/left: off the canvas, but kept for a while so that it can be matched when it returns
+        function detachWebRTCUser(groupSourceInstance, webrtcUser) {
+            groupSourceInstance.webrtcUsers.delete(webrtcUser.id);
+            groupSourceInstance.departedWebrtcUsers.set(webrtcUser.id, { webrtcUser: webrtcUser, leftAt: Date.now() });
+            for (let purpose in webrtcUser.sources) {
+                let source = webrtcUser.sources[purpose];
+                if (source) _sources.delete(source.id);
+            }
+        }
+
+        function pruneDepartedWebRTCUsers(groupSourceInstance) {
+            const now = Date.now();
+            for (let [id, departed] of groupSourceInstance.departedWebrtcUsers) {
+                if (now - departed.leftAt < DEPARTED_WEBRTC_USER_TTL) continue;
+                groupSourceInstance.departedWebrtcUsers.delete(id);
+                let orderIndex = _participantOrder.indexOf(id);
+                if (orderIndex !== -1) _participantOrder.splice(orderIndex, 1);
+            }
+        }
+
+        // point the camera/screen sources at the participant's current tracks
+        function updateWebRTCUserTracks(webrtcUser) {
+            const participant = webrtcUser.participant;
+            const avatarImage = participant.avatar ? participant.avatar.image : null;
+            // after bindParticipant the old track elements are dead: fall back to the avatar until a track arrives
+            const reset = webrtcUser.tracksStale;
+            setVideoSourceTrack(webrtcUser.sources.camera, participant.getTracksByPurpose('regularVideo')[0], reset ? avatarImage : null);
+            setVideoSourceTrack(webrtcUser.sources.screen, participant.getTracksByPurpose('screenVideo')[0], reset ? avatarImage : null);
+            webrtcUser.tracksStale = false;
+        }
+
+        function setVideoSourceTrack(source, track, fallbackEl) {
+            if (!source) return;
+            if (track) {
+                source.track = track;
+                source.mediaStream = track.stream;
+                if (track.trackEl) source.htmlVideoEl = track.trackEl;
+            } else if (fallbackEl) {
+                source.track = null;
+                source.mediaStream = null;
+                source.htmlVideoEl = fallbackEl;
+            }
+        }
+
 
         function isScreenLayout(groupSourceInstance, layoutName) {
             let screensharingLayout = layoutName == 'screenSharing' || layoutName == 'audioScreenSharing' || layoutName == 'sideScreenSharing' || layoutName == 'floatingScreenSharing'
@@ -1255,15 +1229,15 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
             // loudest speaker: loudestFullScreen → the big rect (rect 0); floatingScreenSharing → the small rect
             // after the presenter's two (the presenter is never "the loudest" there)
-            /* let loudestId = null;
+            let loudestId = null;
             if (layoutName === 'loudestFullScreen') {
-                loudestId = getLoudestParticipantId('all', null);
+                loudestId = getLoudestParticipantId(groupSourceInstance, 'all', null);
             } else if (layoutName === 'floatingScreenSharing' && presenter) {
-                loudestId = getLoudestParticipantId('exceptPresenter', presenter.id);
+                loudestId = getLoudestParticipantId(groupSourceInstance, 'exceptPresenter', presenter.id);
             }
             if (loudestId && groupSourceInstance.webrtcUsers.has(loudestId)) {
                 add(`${loudestId}:${mainPurpose(groupSourceInstance.webrtcUsers.get(loudestId).participant)}`, 'loudest');
-            } */
+            }
 
             // then everyone else, always in the canonical order
             for (const pid of order) {
@@ -1301,21 +1275,31 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         var LOUDEST_CHECK_MS = 100;
         var LOUDEST_HOLD_MS = 700;   // a new speaker must stay the loudest this long before the layout changes
         var LOUDEST_MIN_LEVEL = 5;   // below this (0-255 average) nobody counts as speaking: keep the current one
-        var _loudestState = {};        // 'all' | 'exceptPresenter' → { id, candidate, since }
+        // per webrtc GroupSource (participants are per group): 'all' | 'exceptPresenter' → { id, candidate, since }
+        // ids are WebRTCUser ids, so all scenes showing the group agree on who is the loudest
+        var _loudestState = new WeakMap();
         var _loudestMonitor = null;
 
-        function loudestStateFor(key, excludeId) {
-            const st = _loudestState[key] || (_loudestState[key] = { id: null, candidate: null, since: 0 });
-            if (st.id && (!_webrtcUsers.has(st.id) || st.id === excludeId)) st.id = null;
+        // participant that can be the loudest: in the room and not hidden from the canvas
+        function loudestCandidate(groupSourceInstance, id) {
+            const webrtcUser = groupSourceInstance.webrtcUsers.get(id);
+            return webrtcUser && webrtcUser.params.visible !== false ? webrtcUser : null;
+        }
+
+        function loudestStateFor(groupSourceInstance, key, excludeId) {
+            let states = _loudestState.get(groupSourceInstance);
+            if (!states) _loudestState.set(groupSourceInstance, states = {});
+            const st = states[key] || (states[key] = { id: null, candidate: null, since: 0 });
+            if (st.id && (!loudestCandidate(groupSourceInstance, st.id) || st.id === excludeId)) st.id = null;
             if (!st.id) {
-                // nobody has spoken yet: first participant in the canonical order
-                st.id = _participantOrder.find(pid => _webrtcUsers.has(pid) && pid !== excludeId) || null;
+                // nobody has spoken yet (or the loudest left/was hidden): first participant in the canonical order
+                st.id = _participantOrder.find(id => loudestCandidate(groupSourceInstance, id) && id !== excludeId) || null;
             }
             return st;
         }
 
-        function getLoudestParticipantId(key, excludeId) {
-            return loudestStateFor(key, excludeId).id;
+        function getLoudestParticipantId(groupSourceInstance, key, excludeId) {
+            return loudestStateFor(groupSourceInstance, key, excludeId).id;
         }
 
         function participantAudioLevel(participant) {
@@ -1329,8 +1313,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
 
         // returns true when the loudest participant for this key changed
-        function updateLoudest(key, excludeId, levels, now) {
-            const st = loudestStateFor(key, excludeId);
+        function updateLoudest(groupSourceInstance, key, excludeId, levels, now) {
+            const st = loudestStateFor(groupSourceInstance, key, excludeId);
             let best = null, bestLevel = LOUDEST_MIN_LEVEL;
             for (const [pid, level] of levels) {
                 if (pid === excludeId) continue;
@@ -1358,20 +1342,32 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
 
         function loudestMonitorTick() {
-            const groups = activeLoudestGroups();
-            if (!groups.length) { stopLoudestMonitor(); return; }   // restarted by updateWebRTCLayout when needed
+            const groupItems = activeLoudestGroups();
+            if (!groupItems.length) { stopLoudestMonitor(); return; }   // restarted by applyLayout when needed
 
-            const levels = new Map();
-            for (const [pid, webrtcUser] of _webrtcUsers) levels.set(pid, participantAudioLevel(webrtcUser.participant));
+            // several GroupSceneItems (in this scene) can show the same GroupSource: measure each source once
+            const itemsBySource = new Map();
+            for (const item of groupItems) {
+                if (!itemsBySource.has(item.source)) itemsBySource.set(item.source, []);
+                itemsBySource.get(item.source).push(item);
+            }
+
             const now = performance.now();
-            const presenter = findPresenter();
-            const changedAll = updateLoudest('all', null, levels, now);
-            const changedExceptPresenter = updateLoudest('exceptPresenter', presenter ? presenter.id : null, levels, now);
+            for (const [groupSourceInstance, items] of itemsBySource) {
+                const levels = new Map();
+                for (const [id, webrtcUser] of groupSourceInstance.webrtcUsers) {
+                    if (webrtcUser.params.visible === false) continue;   // hidden participants are not on the canvas
+                    levels.set(id, participantAudioLevel(webrtcUser.participant));
+                }
+                const presenter = findPresenter(groupSourceInstance);
+                const changedAll = updateLoudest(groupSourceInstance, 'all', null, levels, now);
+                const changedExceptPresenter = updateLoudest(groupSourceInstance, 'exceptPresenter', presenter ? presenter.id : null, levels, now);
 
-            for (const group of groups) {
-                if ((group.currentLayout === 'loudestFullScreen' && changedAll)
-                    || (group.currentLayout === 'floatingScreenSharing' && changedExceptPresenter)) {
-                    updateWebRTCLayout(group);   // keeps the current layout; the speakers swap places animated
+                for (const item of items) {
+                    if ((item.currentLayout === 'loudestFullScreen' && changedAll)
+                        || (item.currentLayout === 'floatingScreenSharing' && changedExceptPresenter)) {
+                        applyLayout(item, item.currentLayout);   // keeps the item's layout; the speakers swap places animated
+                    }
                 }
             }
         }
@@ -1414,7 +1410,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             const groupSourceInstance = groupSceneItem.source;
             // no layout given (participant joined, camera toggled, group resized...) → keep the group's current layout
             if(!layoutName) layoutName = groupSourceInstance.currentLayout || 'tiledStreamingLayout';
-            //if (LOUDEST_LAYOUTS.indexOf(layoutName) !== -1) ensureLoudestMonitor();
+            if (LOUDEST_LAYOUTS.indexOf(layoutName) !== -1) ensureLoudestMonitor();
             const targets = buildLayout(groupSceneItem, layoutName);
 
             const created = [];   // items that appear in this update: { key, item, t }
@@ -1594,7 +1590,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     groupSceneItem.currentLayoutMode = 'regular';
                 }
 
-                log('updateWebRTCCanvasLayout: layoutChanged true2', groupSceneItem.layoutManager.currentRects.length, _webrtcUsers.size);
+                log('updateWebRTCCanvasLayout: layoutChanged true2', groupSceneItem.layoutManager.currentRects.length, groupSceneItem.source.webrtcUsers.size);
 
 
                 var allWebRTCSources = [...groupSceneItem.childItems];             
@@ -1733,7 +1729,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                 }
                 
-                for (let [participantId, webrtcUser] of _webrtcUsers) {
+                for (let [participantId, webrtcUser] of groupSceneItem.source.webrtcUsers) {
                     let participant = webrtcUser.participant;
                     let sceneItems = {
                         audio: null,
@@ -4261,7 +4257,9 @@ function GroupSource(tool) {
     this._currentLayout = null;
     this.prevLayout = null;
     this.pendingLayoutUpdate = null;
-    this.webrtcUsers = new Map();
+    this.webrtcUsers = new Map();                   // WebRTCUser.id → WebRTCUser, participants currently in the room
+    this.webrtcUsersByParticipant = new WeakMap();  // participant object → WebRTCUser (the object outlives sid changes)
+    this.departedWebrtcUsers = new Map();           // WebRTCUser.id → { webrtcUser, leftAt }: left/offline, may return
     this.sources = [];
     this.removedWebrtcSources = [];
     this.layoutUpdateQueue = [];
@@ -5054,8 +5052,9 @@ WebRTCStreamSource.prototype = new Source();
 
 function WebRTCUser(participant) {
     let thisInstance = this;
-    this.id = participant.sid;
+    this.id = generateId();     // own id: participant.sid changes when the participant reconnects
     this.participant = participant;
+    this.tracksStale = false;   // set by bindParticipant: the sources still point at the old participant's tracks
     this.sources = {
         camera: null,
         audio: null,
@@ -5090,13 +5089,35 @@ function WebRTCUser(participant) {
         this.eventDispatcher.dispatch('paramChanged', { key: key, value: value });
     };
 
-    // follow the participant's own name/greeting until the user edits them
-    if (participant.eventDispatcher) {
-        participant.eventDispatcher.on('participantInfoUpdated', function () {
-            if (!thisInstance.nameEditedByUser) thisInstance.setParam('name', participant.username || '');
-            if (!thisInstance.captionEditedByUser) thisInstance.setParam('caption', participant.greeting || '');
-        });
+    // follow the participant's own name/greeting/avatar until the user edits them
+    function onParticipantInfoUpdated() {
+        let p = thisInstance.participant;
+        if (!thisInstance.nameEditedByUser) thisInstance.setParam('name', p.username || '');
+        if (!thisInstance.captionEditedByUser) thisInstance.setParam('caption', p.greeting || '');
+        for (let purpose in thisInstance.sources) {
+            let source = thisInstance.sources[purpose];
+            if (source && p.avatar) source.avatar = p.avatar.image;
+        }
     }
+    if (participant.eventDispatcher) participant.eventDispatcher.on('participantInfoUpdated', onParticipantInfoUpdated);
+
+    /**
+     * Same device session came back as a new participant object (longer reconnect): keep this WebRTCUser
+     * (id, settings, place in the order, scene items) and move it to the new participant.
+     */
+    this.bindParticipant = function (newParticipant) {
+        let oldParticipant = this.participant;
+        if (oldParticipant === newParticipant) return;
+        if (oldParticipant && oldParticipant.eventDispatcher) oldParticipant.eventDispatcher.off('participantInfoUpdated', onParticipantInfoUpdated);
+        this.participant = newParticipant;
+        for (let purpose in this.sources) {
+            if (this.sources[purpose]) this.sources[purpose].participant = newParticipant;
+        }
+        if (newParticipant.eventDispatcher) newParticipant.eventDispatcher.on('participantInfoUpdated', onParticipantInfoUpdated);
+        this.tracksStale = true;
+        onParticipantInfoUpdated();
+        this.eventDispatcher.dispatch('participantChanged', { from: oldParticipant, to: newParticipant });
+    };
 }
 
 
