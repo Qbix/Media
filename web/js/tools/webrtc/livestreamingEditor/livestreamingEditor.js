@@ -161,10 +161,9 @@
                 tool.streamEventsDeclared = true;
                 tool.livestreamStream.onEphemeral('Media/livestream/reaction').set(function (ephemeral) {
                     if (ephemeral) {
-                        if(!tool.livestreamingEditor) return;
-                        let activeScene = tool.livestreamingEditor.scenesInterface.getActive();
-
-                        if(activeScene) activeScene.reactionsSource.addReaction(ephemeral.reaction);
+                        if(!tool.livestreamingEditor || !tool.canvasComposer) return;
+                        // one reactions source for all scenes: shown by the reactions item of whichever scene is on canvas
+                        tool.canvasComposer.getReactionsSource().addReaction(ephemeral.reaction);
                     }
                 }, tool);
                
@@ -648,9 +647,8 @@
                             }
 
                             handleAppEvents(item);
-                            item.reactionsSource = tool.canvasComposer.videoComposer.addSource({
-                                sourceType: 'reactions',
-                            }, scenes[s]);
+                            // the scene's item of the shared reactions source (overlay layer)
+                            tool.canvasComposer.addSceneItem({ sourceType: 'reactions' }, { scene: scenes[s] });
 
                             _eventDispatcher.dispatch('newSceneAdded', item);
 
@@ -1192,49 +1190,50 @@
                         this._sourceInstance = null;
                     }
 
-                    // list item of a standalone visual SceneItem (image, video, camera) of this scene.
-                    // Watermarks/reactions (overlay list) are not SceneItems yet: they are passed as the source itself.
-                    var VisualListItem = function (sceneItemOrOverlaySource) {
+                    // list item of a standalone visual SceneItem of this scene: image, video, camera (sources list), or a
+                    // watermark / reactions item of the scene's overlay layer (overlays list, sceneItem.layer == 'overlay')
+                    var VisualListItem = function (sceneItem) {
                         var listItemInstance = this;
-                        var isSceneItem = sceneItemOrOverlaySource.source != null;
-                        var source = isSceneItem ? sceneItemOrOverlaySource.source : sceneItemOrOverlaySource;
+                        var source = sceneItem.source;
+                        var isOverlayItem = sceneItem.layer === 'overlay';
                         this.listType = 'visual';
-                        this.sceneItemInstance = isSceneItem ? sceneItemOrOverlaySource : null;
+                        this.isOverlay = isOverlayItem;
+                        this.sceneItemInstance = sceneItem;
                         this._sourceInstance = source;
                         this._title = source.title ? source.title : (source.name != null ? source.name : source.sourceType);
                         this.remove = function () {
                             var currentitem = this;
                             if(this.itemEl != null && this.itemEl.parentNode != null) this.itemEl.parentNode.removeChild(this.itemEl);
-                            for(var i in _sourcesList) {
-                                if(_sourcesList[i] == currentitem) {
-                                    _sourcesList.splice(i, 1);
+                            var list = isOverlayItem ? _overlaySources.overlaySourcesList : _sourcesList;
+                            for(var i in list) {
+                                if(list[i] == currentitem) {
+                                    list.splice(i, 1);
                                     break;
                                 }
                             }
                         };
                         // still on this scene
                         this.isActive = function() {
-                            if (!isSceneItem) return _scene.sceneInstance.overlaySources.indexOf(source) != -1;
-                            return _scene.sceneInstance.sceneItems.indexOf(listItemInstance.sceneItemInstance) != -1;
+                            var items = isOverlayItem ? _scene.sceneInstance.overlayItems : _scene.sceneInstance.sceneItems;
+                            return items.indexOf(sceneItem) != -1;
                         };
+                        function syncOwnList() {
+                            if (isOverlayItem) {
+                                _overlaySources.update();
+                            } else {
+                                syncList();
+                            }
+                        }
                         // visibility is per scene: other scenes' items of the same source keep theirs
                         this.show = function() {
-                            if (isSceneItem) {
-                                tool.canvasComposer.showSceneItem(listItemInstance.sceneItemInstance);
-                            } else {
-                                tool.canvasComposer.videoComposer.showSource(source);
-                            }
+                            tool.canvasComposer.showSceneItem(sceneItem);
                             listItemInstance.switchVisibilityIcon(true);
-                            syncList();
+                            syncOwnList();
                         };
                         this.hide = function() {
-                            if (isSceneItem) {
-                                tool.canvasComposer.hideSceneItem(listItemInstance.sceneItemInstance);
-                            } else {
-                                tool.canvasComposer.videoComposer.hideSource(source);
-                            }
+                            tool.canvasComposer.hideSceneItem(sceneItem);
                             listItemInstance.switchVisibilityIcon(false);
-                            syncList();
+                            syncOwnList();
                         };
                         this.switchVisibilityIcon = function (visibility) {
                             if(visibility === true) {
@@ -1244,7 +1243,7 @@
                             }
                         };
                         this.toggle = function() {
-                            if((isSceneItem ? listItemInstance.sceneItemInstance : source).active == true) {
+                            if(sceneItem.active == true) {
                                 listItemInstance.hide();
                             } else {
                                 listItemInstance.show();
@@ -2450,12 +2449,12 @@
                                 img.src = options.src;
                                 img.className = 'Q_no_lazyload';
                                 img.onload = function () {
-                                    tool.canvasComposer.videoComposer.addSource({
+                                    tool.canvasComposer.addSceneItem({
                                         sourceType: 'imageOverlay',
                                         imageInstance: img,
                                         position: options.position,
                                         opacity: options.opacity
-                                    }, scene);
+                                    }, { scene: _scene.sceneInstance });
                                 };
                             } else {
                                 var tgt = options.src.target || window.event.srcElement,
@@ -2466,11 +2465,11 @@
                                     img.src = fileReader.result;
                                     img.className = 'Q_no_lazyload';
                                     img.onload = function () {
-                                        tool.canvasComposer.videoComposer.addSource({
+                                        tool.canvasComposer.addSceneItem({
                                             sourceType: 'imageOverlay',
                                             title: files[0].name,
                                             imageInstance: img,
-                                        }, scene);
+                                        }, { scene: _scene.sceneInstance });
                                     };
 
                                 }
@@ -3145,112 +3144,81 @@
                             return dialogBody;
                         }
 
+                        // one list item per SceneItem of the scene's overlay layer (watermarks, reactions)
                         function syncList() {
-                            var sources = _scene.sceneInstance.overlaySources;
+                            if(_overlaySourcesListEl == null) return; // list not created yet (createList)
+                            var items = _scene.sceneInstance.overlayItems;
                             for (let i = _overlaySourcesList.length - 1; i >= 0; i--) {
-                                if(_overlaySourcesList[i] == null) continue;
-    
-                                if(_overlaySourcesList[i].isActive() == false) {
-    
-                                    _overlaySourcesList[i].remove();
+                                let listItem = _overlaySourcesList[i];
+                                if(listItem == null) continue;
+                                if(listItem.isActive() == false) {
+                                    listItem.remove(); // also takes it out of _overlaySourcesList
                                     continue;
                                 }
-                                if(_overlaySourcesList[i].listType == 'visual') {
-                                    if(_overlaySourcesList[i].sourceInstance.active === true) {
-                                        _overlaySourcesList[i].switchVisibilityIcon(true);
-                                    } else if(_overlaySourcesList[i].sourceInstance.active === false) {
-                                        _overlaySourcesList[i].switchVisibilityIcon(false);
-                                    }
-                                } 
+                                listItem.switchVisibilityIcon(listItem.sceneItemInstance.active !== false);
                             }
-    
-                            for (let s in sources) {
-                                if(sources[s].sourceType == 'webrtcrect' || sources[s].sourceType == 'webrtctext') continue;
-                                let newSource = true;
-                                for (let i in _overlaySourcesList) {
-                                    if(sources[s] == _overlaySourcesList[i].sourceInstance) {
-                                        newSource = false;
-                                        break;
-                                    }
-                                }
-    
-                                if(newSource) {
-                                    if (sources[s].sourceType == 'video' || sources[s].sourceType == 'videoInput' || sources[s].sourceType == 'image' || sources[s].sourceType == 'reactions') {
-                                        var listItem = new VisualListItem(sources[s]);
-                                        listItem.isOverlay = true;
-                                        if (sources[s].active === true) {
-                                            listItem.switchVisibilityIcon(true);
-                                        } else if (sources[s].active === false) {
-                                            listItem.switchVisibilityIcon(false);
-                                        }
-    
-                                        var sourceResizingEl = listItem.resizingElement = document.createElement('DIV');
-                                        sourceResizingEl.className = 'live-editor-canvas-preview-resizing';
-                                        //activeDialog.previewBoxEl.appendChild(sourceResizingEl);
-                                        Q.activate(
-                                            Q.Tool.setUpElement(
-                                                sourceResizingEl,
-                                                "Q/resize",
-                                                {
-                                                    move: true,
-                                                    resize: true,
-                                                    active: true,
-                                                    resizeByWheel: false,
-                                                    //elementPosition: 'fixed',
-                                                    showResizeHandles: true,
-                                                    moveWithinArea: 'parent',
-                                                    allowOverresizing: true,
-                                                    keepRatio: listItem.sourceInstance.sourceType == 'reactions' ? false : true,
-                                                    keepRatioBasedOnElement: null,
-                                                    negativeMoving: true,
-                                                    minimalSize: 10,
-                                                    onMoving: function () {
-                    
-                                                    }
-                                                }
-                                            ),
-                                            {},
-                                            function () {
-                                                listItem.resizingElementTool = this;
+
+                            for (let s in items) {
+                                let sceneItem = items[s];
+                                let isNew = !_overlaySourcesList.some(function (listItem) {
+                                    return listItem.sceneItemInstance == sceneItem;
+                                });
+                                if(!isNew) continue;
+                                let sourceType = sceneItem.source.sourceType;
+                                if (sourceType != 'video' && sourceType != 'image' && sourceType != 'reactions') continue;
+
+                                let listItem = new VisualListItem(sceneItem);
+                                listItem.switchVisibilityIcon(sceneItem.active !== false);
+
+                                var sourceResizingEl = listItem.resizingElement = document.createElement('DIV');
+                                sourceResizingEl.className = 'live-editor-canvas-preview-resizing';
+                                Q.activate(
+                                    Q.Tool.setUpElement(
+                                        sourceResizingEl,
+                                        "Q/resize",
+                                        {
+                                            move: true,
+                                            resize: true,
+                                            active: true,
+                                            resizeByWheel: false,
+                                            showResizeHandles: true,
+                                            moveWithinArea: 'parent',
+                                            allowOverresizing: true,
+                                            keepRatio: sourceType == 'reactions' ? false : true,
+                                            keepRatioBasedOnElement: null,
+                                            negativeMoving: true,
+                                            minimalSize: 10,
+                                            onMoving: function () {
+
                                             }
-                                        );
-                                        
-                                        addItem(listItem);
-                                    } 
-                                }
+                                        }
+                                    ),
+                                    {},
+                                    function () {
+                                        listItem.resizingElementTool = this;
+                                    }
+                                );
+
+                                addItem(listItem);
                             }
-    
+
                             sortList();
-                            updateSourceControlPanelButtons(); 
+                            updateSourceControlPanelButtons();
                         }
 
+                        // list order = drawing order of the overlay layer (index 0 = on top = first in the list)
                         function sortList() {
                             var listArr = _overlaySourcesList;
                             var listEl = _overlaySourcesListEl;
-                            var sources = scenesInterface.getActive().sceneInstance.overlaySources;
-                                
-                            if(sources.length !== listArr.length) {
+                            var items = _scene.sceneInstance.overlayItems;
+                            if(listEl == null || items.length !== listArr.length) {
                                 return;
                             }
-    
                             listArr.sort((a, b) => {
-                                return sources.findIndex(p => p === a.sourceInstance) - sources.findIndex(p => p === b.sourceInstance);
+                                return items.indexOf(a.sceneItemInstance) - items.indexOf(b.sceneItemInstance);
                             });
-        
-                            //listEl.innerHTML == '';
                             for (let e = 0; e < listArr.length; e++) {
                                 listEl.appendChild(listArr[e].itemEl)
-                            }
-                            for(let i in listArr) {
-    
-                                let level = 0;
-                                let currentListItem = listArr[i].sourceInstance.parentGroup;
-                                while (currentListItem) {
-    
-                                    currentListItem = currentListItem.parentGroup ? currentListItem.parentGroup.parentGroup : null;
-                                    level++;
-                                }
-                                if(level != 0) listArr[i].itemEl.style.paddingLeft = 20*level + 'px';
                             }
                         }
 

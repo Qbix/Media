@@ -30,6 +30,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     };
 
     var _size = {width:1920, height: 1080};
+    var _reactionsSource = null; // see getReactionsSource
 
     var Scene = function () {
         var sceneInstance = this;
@@ -40,7 +41,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         this.removedWebrtcSources = []; //for tracking which sources were removed from canvas
         this.visualSources = []; //this array contains list onf visual sources from this.sources array. Any changes regarding visual sources in this.sources will cause changes in this.visualSources.
         this.additionalSources = []; //for titles
-        this.overlaySources = []; //for watermarks
+        this.overlayItems = []; //SceneItems drawn over everything else: watermarks, reactions (index 0 = on top)
         this.backgroundSources = []; //for backgrounds
         this.webrtcAudioSources = [];
         this.audioSources = [];
@@ -197,7 +198,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
         }
         // releases global sources that were only on this scene
-        let sceneItems = sceneInstance.sceneItems.slice();
+        let sceneItems = sceneInstance.sceneItems.concat(sceneInstance.overlayItems);
         for (let i in sceneItems) {
             removeSceneItem(sceneItems[i]);
         }
@@ -581,43 +582,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                 return imageSource;
             } else if(newSource.sourceType == 'imageOverlay') {
-                log('addSource image')
-
+                // watermark: a global image source; its SceneItem in the scene's overlay layer is made by addSceneItem
                 var imageSource = new ImageSource();
                 imageSource.imageInstance = newSource.imageInstance;
-                imageSource.name = newSource.title;
+                imageSource.name = newSource.title || 'Watermark';
                 if(newSource.opacity) imageSource.opacity = newSource.opacity;
-
-                let imageWidth = imageSource.imageInstance.naturalWidth;
-                let imageHeight = imageSource.imageInstance.naturalHeight;
-
-                let fitSize = calculateAspectRatioFit(imageWidth, imageHeight, 100, 100);
-                if(newSource.position == 'right-bottom') {
-                    imageSource.rect._x = _size.width - (fitSize.width + 20);
-                    imageSource.rect._y = _size.height - (fitSize.height + 20);
-                } else  if(newSource.position == 'right-top') {
-                    imageSource.rect._x = _size.width - (fitSize.width + 20);
-                    imageSource.rect._y = 20;
-                } else  if(newSource.position == 'left-top') {
-                    imageSource.rect._x = 20;
-                    imageSource.rect._y = 20;
-                } else  if(newSource.position == 'left-bottom') {
-                    imageSource.rect._x = 20;
-                    imageSource.rect._y = _size.height - (fitSize.height + 20);
-                } else  if(newSource.position == 'center-bottom') {
-                    imageSource.rect._x = _size.width / 2 - fitSize.height / 2;
-                    imageSource.rect._y = _size.height - (fitSize.height + 20);
-                } else  if(newSource.position == 'center-top') {
-                    imageSource.rect._x = _size.width / 2 - fitSize.height / 2;
-                    imageSource.rect._y = 20;
-                }
-                imageSource.rect._width = fitSize.width;
-                imageSource.rect._height = fitSize.height;
-
-                scene.overlaySources.splice(0, 0, imageSource)
-
-                scene.eventDispatcher.dispatch('sourceAdded', imageSource);
-
+                _sources.set(imageSource.id, imageSource);
                 return imageSource;
             } else if(newSource.sourceType == 'video') {
                 log('addSource video')
@@ -676,19 +646,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                 return videoSource;
             } else if(newSource.sourceType == 'reactions') {
-                let source = new ReactionsSource({
-                    width: _size.width / 2,
-                    height: (_size.height / 2)
-                }, tool);
-                source.rect._x = (_size.width / 100 * 25);
-                source.rect._y = _size.height - (_size.height / 2);
-                source.rect._width = _size.width / 2;
-                source.rect._height = (_size.height / 2);
-
-                scene.overlaySources.splice(0, 0, source)
-                scene.eventDispatcher.dispatch('sourceAdded', source);
-
-                return source;
+                return getReactionsSource(); // one source for all scenes
             } else {
                 scene.sources.unshift(newSource);
                 //scene.eventDispatcher.dispatch('sourceAdded', newSource);
@@ -2260,18 +2218,21 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
             }
 
-            for(let i = _activeScene.overlaySources.length - 1; i >= 0; i--) {
-                if(_activeScene.overlaySources[i].active == false ||_activeScene.overlaySources[i].sourceType == 'group') continue;
-
-                let streamData = _activeScene.overlaySources[i];
-
-                if(streamData.sourceType == 'image' || streamData.sourceType == 'reactions') {
-                    drawImage(streamData);
-                } else if(streamData.sourceType == 'video') {
-                    drawVideo(streamData);
+            // overlay layer (watermarks, reactions): over everything, index 0 on top
+            const overlayNow = performance.now();
+            for(let i = _activeScene.overlayItems.length - 1; i >= 0; i--) {
+                let overlayItem = _activeScene.overlayItems[i];
+                if(overlayItem.active === false) continue;
+                let overlaySourceType = overlayItem.source.sourceType;
+                if(overlaySourceType == 'reactions') {
+                    drawReactions(overlayItem, overlayNow);
+                } else if(overlaySourceType == 'image') {
+                    drawImage(overlayItem);
+                } else if(overlaySourceType == 'video') {
+                    drawVideo(overlayItem);
                 }
             }
-            
+
             //_fpsData++;
 
             _isRendering = false;
@@ -2310,6 +2271,28 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 rect.height = mediaHeight * scale;
             }
             return { source: source, x: rect._x, y: rect._y, width: rect._width, height: rect._height };
+        }
+
+        // reactions SceneItem: the shared ReactionsSource's flying emojis, inside the item's rect
+        function drawReactions(sceneItem, now) {
+            let rect = sceneItem.drawRect;
+            if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
+            let reactionsSource = sceneItem.source;
+            let particles = reactionsSource.getParticles(now);
+            if (particles.length == 0) return;
+            _inputCtx.save();
+            _inputCtx.beginPath();
+            _inputCtx.rect(rect.x, rect.y, rect.width, rect.height);
+            _inputCtx.clip();
+            let baseAlpha = _inputCtx.globalAlpha;
+            for (let particle of particles) {
+                let state = reactionsSource.particleState(particle, now, rect.width, rect.height);
+                if (!state || !particle.img) continue;
+                _inputCtx.globalAlpha = baseAlpha * state.alpha;
+                _inputCtx.drawImage(particle.img, rect.x + state.x, rect.y + state.y, state.size, state.size);
+            }
+            _inputCtx.globalAlpha = baseAlpha;
+            _inputCtx.restore();
         }
 
         function drawImage(itemOrSource) {
@@ -3884,6 +3867,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     }());
 
     const VISUAL_SOURCE_TYPES = ['image', 'video', 'videoInput'];
+    const OVERLAY_SOURCE_TYPES = ['imageOverlay', 'reactions']; // descriptions of sources added to the overlay layer
     const AUDIO_SOURCE_TYPES = ['audio', 'audioInput'];
 
     /**
@@ -3900,15 +3884,20 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         let relatedSource;
         if (newSource instanceof GroupSource || newSource instanceof WebRTCStreamSource || isRegisteredSource(newSource)) {
             relatedSource = newSource;
-        } else if (newSource.sourceType == 'webrtcGroup' || VISUAL_SOURCE_TYPES.indexOf(newSource.sourceType) != -1) {
+        } else if (newSource.sourceType == 'webrtcGroup' || VISUAL_SOURCE_TYPES.indexOf(newSource.sourceType) != -1 || OVERLAY_SOURCE_TYPES.indexOf(newSource.sourceType) != -1) {
             relatedSource = await videoComposer.addSource(newSource, options.onPlay, options.onError);
         } else if (AUDIO_SOURCE_TYPES.indexOf(newSource.sourceType) != -1) {
             relatedSource = await audioComposer.addSource(newSource);
         }
         if (!relatedSource) return null;
 
+        // overlay layer: watermarks (imageOverlay) and reactions, or any visual source added with layer: 'overlay'
+        let isOverlay = options.layer === 'overlay' || OVERLAY_SOURCE_TYPES.indexOf(newSource.sourceType) != -1 || relatedSource.sourceType == 'reactions';
+
         let sceneItem;
-        if (relatedSource.sourceType == 'webrtc') {
+        if (isOverlay) {
+            sceneItem = addOverlayItem();
+        } else if (relatedSource.sourceType == 'webrtc') {
             // participant tiles: created by the group's layout (createItem), which puts them in the group, not the scene
             sceneItem = new SceneItem(relatedSource);
         } else if (relatedSource instanceof GroupSource) {
@@ -3944,6 +3933,22 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return item;
         }
 
+        function addOverlayItem() {
+            let item = new SceneItem(relatedSource);
+            item.layer = 'overlay';
+            item.scene = scene;
+            item.rect = createSceneItemRect(item);
+            let rect = options.rect || defaultOverlayRect(relatedSource, newSource.position);
+            if (rect) {
+                item.updateRect(rect.width, rect.height, rect.x, rect.y);
+            } else {
+                fitSceneItemToCanvas(item);
+            }
+            scene.overlayItems.splice(0, 0, item); // index 0 = drawn on top
+            scene.eventDispatcher.dispatch('sourceAdded', item);
+            return item;
+        }
+
         function addAudioItem() {
             let item = new SceneItem(relatedSource);
             item.scene = scene;
@@ -3968,6 +3973,32 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 resolve(webrtcGroupItem);
             });
         }
+    }
+
+    /**
+     * The one ReactionsSource of the composer: every scene shows it through its own overlay SceneItem.
+     * It is (re)registered in _sources when needed (removing its last SceneItem releases it).
+     */
+    function getReactionsSource() {
+        if (!_reactionsSource) _reactionsSource = new ReactionsSource(tool);
+        if (!isRegisteredSource(_reactionsSource)) _sources.set(_reactionsSource.id, _reactionsSource);
+        return _reactionsSource;
+    }
+
+    // default rect of a new overlay SceneItem: reactions fly up in the bottom-center half; a watermark is fitted
+    // into 100x100 at `position` ('right-bottom', 'left-top', 'center-top', ...; default 'left-top')
+    function defaultOverlayRect(source, position) {
+        if (source.sourceType == 'reactions') {
+            return { x: _size.width * 0.25, y: _size.height / 2, width: _size.width / 2, height: _size.height / 2 };
+        }
+        let size = sourceMediaSize(source);
+        if (!size) return null;
+        let ratio = Math.min(100 / size.width, 100 / size.height);
+        let w = size.width * ratio, h = size.height * ratio, margin = 20;
+        let pos = position || 'left-top';
+        let x = pos.indexOf('right') == 0 ? _size.width - w - margin : (pos.indexOf('center') == 0 ? (_size.width - w) / 2 : margin);
+        let y = pos.indexOf('bottom') != -1 ? _size.height - h - margin : margin;
+        return { x: x, y: y, width: w, height: h };
     }
 
     function isRegisteredSource(source) {
@@ -4001,11 +4032,16 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     function findSceneItems(source) {
         let items = [];
         for (let s in _scenes) {
-            for (let i in _scenes[s].sceneItems) {
-                if (_scenes[s].sceneItems[i].source === source) items.push(_scenes[s].sceneItems[i]);
+            for (let item of _scenes[s].sceneItems.concat(_scenes[s].overlayItems)) {
+                if (item.source === source) items.push(item);
             }
         }
         return items;
+    }
+
+    // the scene array a SceneItem lives in: the overlay layer (watermarks, reactions) or the regular items
+    function sceneItemsArray(sceneItem) {
+        return sceneItem.layer === 'overlay' ? sceneItem.scene.overlayItems : sceneItem.scene.sceneItems;
     }
 
     /**
@@ -4016,9 +4052,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     function removeSceneItem(sceneItem) {
         if (!sceneItem || !sceneItem.scene) return;
         let scene = sceneItem.scene;
-        let index = scene.sceneItems.indexOf(sceneItem);
+        let items = sceneItemsArray(sceneItem);
+        let index = items.indexOf(sceneItem);
         if (index == -1) return;
-        scene.sceneItems.splice(index, 1);
+        items.splice(index, 1);
 
         let source = sceneItem.source;
         if (source instanceof GroupSource) {
@@ -4056,10 +4093,11 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     function moveSceneItem(sceneItem, step) {
         let scene = sceneItem && sceneItem.scene;
         if (!scene) return;
-        let from = scene.sceneItems.indexOf(sceneItem);
+        let items = sceneItemsArray(sceneItem);
+        let from = items.indexOf(sceneItem);
         let to = from + step;
-        if (from == -1 || to < 0 || to >= scene.sceneItems.length) return;
-        scene.sceneItems.splice(to, 0, scene.sceneItems.splice(from, 1)[0]);
+        if (from == -1 || to < 0 || to >= items.length) return;
+        items.splice(to, 0, items.splice(from, 1)[0]);
         scene.eventDispatcher.dispatch('sourceMoved', sceneItem);
     }
 
@@ -4352,10 +4390,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         URL.revokeObjectURL(hyperlink.href);
     }
 
-    function randomIntFromInterval(min, max) { // min and max included 
-        return Math.floor(Math.random() * (max - min + 1) + min);
-    }
-
     return {
         videoComposer: videoComposer,
         audioComposer: audioComposer,
@@ -4406,6 +4440,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         muteSceneItem: muteSceneItem,
         unmuteSceneItem: unmuteSceneItem,
         findSceneItems: findSceneItems,
+        getReactionsSource: getReactionsSource,
         getSources: getSources,
         overlayPresets: OVERLAY_PRESETS,
         getOverlayPresetUrl: getOverlayPresetUrl,
@@ -5241,188 +5276,88 @@ function VideoInputSource() {
 }
 VideoInputSource.prototype = new Source();
 
-function ReactionsSource(options, tool) {
-    var instance = this;
+/*
+ * Reactions sent by viewers (emojis flying up). One source for the whole composer (getReactionsSource); every scene
+ * shows it through its own overlay SceneItem, so the same reactions appear in whatever rect each scene gives them.
+ * A particle's position is a function of time (no animation loop of its own): drawReactions computes it at draw time
+ * in the item's rect, so it works for any number of items of any size.
+ */
+function ReactionsSource(tool) {
+    const instance = this;
     this.sourceType = 'reactions';
-    this.reactionsImages = {};
+    this.name = 'Reactions';
+    this.maxParticles = 10;     // flying at the same time; more wait in the queue
+    this.particleSize = 70;     // px on the canvas
     this.particles = [];
     this.queue = [];
-    this.animationIsActive = false;
-    this.imagesLoaded = false;
-    this.rect = {
-        _width: null,
-        _height: null,
-        _x: null,
-        _y: null,
-        set x(value) {
-            this._x = value;
-            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-        },
-        set y(value) {
-            this._y = value;
-            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-        },
-        set width(value) {
-            this._width = value;
-            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-        },
-        set height(value) {
-            this._height = value;
-            if (instance.eventDispatcher != null) instance.eventDispatcher.dispatch('rectChanged');
-        },
-        get x() { return this._x; },
-        get y() { return this._y; }
-    };
-    this.addReaction = function (type) {
-        if (instance.particles.length < 10) {
-            instance.particles.push(new Particle(instance.canvas.width / 2, instance.canvas.height, type));
-        } else {
-            instance.queue.push(new Particle(instance.canvas.width / 2, instance.canvas.height, type));
-        }
-
-        if (!instance.animationIsActive) {
-            if (instance.imagesLoaded) {
-                instance.animationInterval = Q.Media.runWithSpecificFrameRate(animate, _fps);
-            }
-
-            function waitOnImagesLoad() {
-                instance.animationInterval = Q.Media.runWithSpecificFrameRate(animate, _fps);
-                instance.eventDispatcher.off('imagesLoaded', waitOnImagesLoad);
-            }
-
-            instance.eventDispatcher.on('imagesLoaded', waitOnImagesLoad);
-        }
-    };
+    this.images = {};           // reaction type -> loaded HTMLImageElement
     this.eventDispatcher = new EventSystem();
 
-    createReactionsCanvas();
-
-    function createReactionsCanvas() {
-        instance.canvas = document.createElement("CANVAS");
-        instance.canvas.width = options.width;
-        instance.canvas.height = options.height;
-        instance.eventDispatcher.on('rectChanged', function () {
-            instance.canvas.width = instance.rect._width;
-            instance.canvas.height = instance.rect._height;
-        });
-
-        instance.ctx = instance.canvas.getContext('2d');
-
-        let emoji = Object.keys(tool.icons.reactions);
-
-        let imgsLoaded = 0;
-        for (let i in emoji) {
-            let emojiIcon = emoji[i];
-            // Step 4: Create a new image element
-            let img = new Image();
-            img.className = 'Q_no_lazyload';
-
-            // Step 5: Once the image is loaded, draw it on the canvas
-            img.onload = function () {
-                instance.reactionsImages[emojiIcon] = img;
-                imgsLoaded++;
-                if (imgsLoaded == emoji.length) {
-                    instance.imagesLoaded = true;
-                    instance.eventDispatcher.dispatch('imagesLoaded');
-                }
-            };
-
-            // Set the source of the image to the SVG data URL
-            img.src = Q.url(tool.icons.reactions[emojiIcon]);
-        }
-
-
-
+    function getImage(type) {
+        if (instance.images[type]) return instance.images[type];
+        let icons = tool && tool.icons && tool.icons.reactions;
+        if (!icons || !icons[type]) return null;
+        let img = new Image();
+        img.className = 'Q_no_lazyload';
+        img.src = Q.url(icons[type]);
+        instance.images[type] = img;
+        return img;
     }
 
-    function createParticles(num) {
-        for (var i = 0; i < num; i++) {
-            instance.particles.push(new Particle(instance.canvas.width / 2, instance.canvas.height));
-        }
+    // preload all reaction icons, so the first reaction of each type is not drawn late
+    if (tool && tool.icons && tool.icons.reactions) {
+        for (let type in tool.icons.reactions) getImage(type);
     }
 
-    // Animation loop
-    function animate() {
-        instance.animationIsActive = true;
-        instance.ctx.clearRect(0, 0, instance.ctx.canvas.width, instance.ctx.canvas.height);
+    /**
+     * @param {String} type reaction (key of tool.icons.reactions); unknown types are ignored
+     * @param {Number} [now] performance.now()
+     */
+    this.addReaction = function (type, now) {
+        let img = getImage(type);
+        if (!img) return false;
+        let particle = {
+            type: type,
+            img: img,
+            start: null,
+            x: Math.random(),                                // start x, fraction of the rect width
+            driftX: (Math.random() * 0.8 - 0.4) * 30,       // px/s sideways
+            speed: (2 + Math.random() * 1.5) * 30 / 540     // rect heights per second (5-9 s to fly through)
+        };
+        now = now != null ? now : performance.now();
+        if (instance.particles.length < instance.maxParticles) {
+            particle.start = now;
+            instance.particles.push(particle);
+        } else {
+            instance.queue.push(particle);
+        }
+        instance.eventDispatcher.dispatch('reactionAdded', { type: type });
+        return true;
+    };
 
+    // particles flying at `now`: finished ones are dropped and queued ones take their place
+    this.getParticles = function (now) {
         for (let i = instance.particles.length - 1; i >= 0; i--) {
-            let particle = instance.particles[i];
-            particle.update();
-            particle.draw();
-
-            // Remove particle if it's faded out
-            if (particle.alpha <= 0) {
-                instance.particles.splice(i, 1);
-                if (instance.particles.length < 50 && instance.queue.length != 0) {
-                    let fromQueue = instance.queue.splice(0, 1)[0];
-                    instance.particles.push(fromQueue);
-                }
-            }
+            if ((now - instance.particles[i].start) / 1000 * instance.particles[i].speed >= 1) instance.particles.splice(i, 1);
         }
-
-        // Repeat the animation until all particles are gone
-        if (instance.particles.length <= 0) {
-            instance.animationIsActive = false;
-            Q.Media.stopRunWithSpecificFrameRate(instance.animationInterval);
+        while (instance.particles.length < instance.maxParticles && instance.queue.length != 0) {
+            let particle = instance.queue.shift();
+            particle.start = now;
+            instance.particles.push(particle);
         }
-    }
-
-    // Particle constructor function
-    function Particle(x, y, type) {
-        this.type = type;
-        this.x = x;
-        this.y = y;
-        this.size = 70;  // Adjust as needed
-        this.speedY = 3.5;
-        this.startX = randomIntFromInterval(0, instance.canvas.width - this.size);  // Store the starting x position
-        this.startY = y;  // Store the starting y position
-        this.alpha = 1.0;  // Start fully opaque
-        this.amplitude = 20; // Amplitude of the zigzag
-        this.frequency = 0.05; // Frequency of the zigzag
-
-        this.img = instance.reactionsImages[this.type];  // emoji img
-        this.randomise(true);
-    }
-
-    Particle.prototype.update = function () {
-        this.x = this.x - this.movementX;
-        this.y = this.y - this.movementY;
-
-
-        //this.y -= this.speedY;  // Move up
-
-        // Calculate the zigzag movement
-        //this.x = this.startX + Math.sin(this.y * this.frequency) * this.amplitude;
-
-        // Update alpha based on the vertical position
-        var distanceTraveled = this.startY - this.y;
-        var totalDistance = instance.canvas.height;
-        this.alpha = 1 - (distanceTraveled / totalDistance);
-        if (this.alpha < 0) this.alpha = 0;
-
-        // Ensure the particle stays within the canvas width
-        if (this.x < 0 && instance.rect.x != 0) {
-            this.x = 0;
-        } else if (this.x > instance.canvas.width - this.size && instance.rect.x + instance.rect._width < _size.width) {
-            this.x = instance.canvas.width - this.size;
-        }
-    };
-    Particle.prototype.randomise = function (init) {
-        this.movementX = this.generateDecimalBetween(-0.4, 0.4);
-        this.movementY = this.generateDecimalBetween(2, 3.5);
-        this.x = this.generateDecimalBetween(0, instance.canvas.width);
-        this.y = init ? instance.canvas.height : this.generateDecimalBetween(0, instance.canvas.height);
-    };
-    Particle.prototype.generateDecimalBetween = function (min, max) {
-        return (Math.random() * (min - max) + max).toFixed(2);
+        return instance.particles;
     };
 
-    Particle.prototype.draw = function () {
-        instance.ctx.globalAlpha = this.alpha;
-        instance.ctx.drawImage(this.img, this.x, this.y, this.size, this.size);
+    // where a particle is in a width x height rect: it rises from below the bottom edge and fades out at the top
+    this.particleState = function (particle, now, width, height) {
+        let t = Math.max(0, (now - particle.start) / 1000);
+        let progress = t * particle.speed;
+        if (progress >= 1) return null;
+        let size = Math.min(instance.particleSize, width, height);
+        let x = particle.x * width + particle.driftX * t;
+        x = Math.max(0, Math.min(width - size, x));
+        return { x: x, y: height * (1 - progress), size: size, alpha: 1 - progress };
     };
-
 }
 ReactionsSource.prototype = new Source();
 
