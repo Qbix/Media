@@ -1,25 +1,40 @@
-import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js").then(function (module) {
-    let taskVision = module;
-    self.createImageSegmenter = async (canvas) => {
-        const audio = await taskVision.FilesetResolver.forVisionTasks(
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.2/wasm"
-        );
+// MediaPipe vision tasks. The version must stay pinned and the JS bundle must match the wasm version:
+// the unversioned URL follows "latest", and since 1.x vision_bundle.js is a classic (IIFE) script, not
+// an ES module, so import() of it resolves to a module without exports (FilesetResolver undefined).
+const MEDIAPIPE_VISION_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.2";
+let taskVisionPromise = null;
 
-        let imageSegmenter = await taskVision.ImageSegmenter.createFromOptions(audio, {
-            baseOptions: {
-                modelAssetPath:
-                    "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite",
-                delegate: "GPU"
-            },
-            canvas: canvas,
-            runningMode: "VIDEO",
-            outputCategoryMask: false,
-            outputConfidenceMasks: true
+function loadTaskVision() {
+    if (!taskVisionPromise) {
+        taskVisionPromise = import(MEDIAPIPE_VISION_URL + "/vision_bundle.mjs").catch(function (e) {
+            taskVisionPromise = null; //allow retry next time
+            throw e;
         });
-
-        return imageSegmenter;
-    };
+    }
+    return taskVisionPromise;
+}
+loadTaskVision().catch(function (e) {
+    console.error('mediaProcessorWorker: failed to load MediaPipe vision tasks', e);
 });
+
+self.createImageSegmenter = async (canvas) => {
+    const taskVision = await loadTaskVision();
+    const visionFileset = await taskVision.FilesetResolver.forVisionTasks(MEDIAPIPE_VISION_URL + "/wasm");
+
+    let imageSegmenter = await taskVision.ImageSegmenter.createFromOptions(visionFileset, {
+        baseOptions: {
+            modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite",
+            delegate: "GPU"
+        },
+        canvas: canvas,
+        runningMode: "VIDEO",
+        outputCategoryMask: false,
+        outputConfidenceMasks: true
+    });
+
+    return imageSegmenter;
+};
 
 let thisWorker = self;
 class WebGLRenderer {
@@ -746,6 +761,8 @@ var processor = (function () {
             filter.timestampFunc = data.timestampFunc; // which timestamp data will be used for segmentation: 0 - VideoFrame.timestamp; 1 - performance.now();
             self.createImageSegmenter(track.canvas).then(function (imageSegmentation) {
                 filter.selfieSegmentation = imageSegmentation;
+            }).catch(function (e) {
+                console.error('mediaProcessorWorker: failed to create image segmenter', e);
             });
             tracksFilters[data.trackId].push(filter);
             allFiltersList[filter.id] = filter;

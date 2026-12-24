@@ -6320,7 +6320,10 @@
                             
                             remoteStreamEl.controls = false;
                             remoteStreamEl.disablepictureinpicture = false;
-                            
+                            //only drawn on the livestream canvas (see CanvasComposer getTrackRenderElement): must be able to autoplay
+                            remoteStreamEl.muted = true;
+                            remoteStreamEl.playsInline = true;
+                            remoteStreamEl.autoplay = true;
                 
                             return remoteStreamEl;
                         }
@@ -6354,7 +6357,7 @@
                         }
 
                         function updateParamValue(filterName, paramName, paramValue, source) {
-                            let participant =  source.sourceInstance.participant;
+                            let participant =  source.participantInstance;
                             for (let i in participant.livestreamFilters) {
                                 if (participant.livestreamFilters[i].name == filterName) {
                                     updateTracksFilterParam(participant.livestreamFilters[i], paramName, paramValue, participant);
@@ -6364,7 +6367,7 @@
                         }
 
                         function onChromaKeyColorChange(hexColor, source) {
-                            let participant =  source.sourceInstance.participant;
+                            let participant =  source.participantInstance;
                             for (let i in participant.livestreamFilters) {
                                 if (participant.livestreamFilters[i].name == 'chromaKey') {
                                     updateFilterParam(participant.livestreamFilters[i], 'keyColor', hexColor, participant);
@@ -6374,7 +6377,7 @@
                         }
 
                         function getParamValue(filterName, paramName, source) {
-                            let participant =  source.sourceInstance.participant;
+                            let participant =  source.participantInstance;
                             for (let i in participant.livestreamFilters) {
                                 if (participant.livestreamFilters[i].name == filterName) {
                                     return participant.livestreamFilters[i][paramName];

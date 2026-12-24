@@ -1028,12 +1028,28 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             webrtcUser.tracksStale = false;
         }
 
+        // element that shows the track on the canvas: the filtered video (background removal, chroma key) while the
+        // livestreaming editor's filters (webrtcVideoFilters) process this track, else the original track element.
+        // Called again on 'filterApplied'/'filterRemoved' (see refreshEventListeners), so the switch follows the filters.
+        function getTrackRenderElement(track) {
+            const processor = track.livestreamVideoProcessor;
+            const processedEl = processor && processor.processedTrack ? processor.processedTrack.trackEl : null;
+            return processedEl || track.trackEl;
+        }
+
         function setVideoSourceTrack(source, track, fallbackEl) {
             if (!source) return;
             if (track) {
                 source.track = track;
                 source.mediaStream = track.stream;
-                if (track.trackEl) source.htmlVideoEl = track.trackEl;
+                const renderEl = getTrackRenderElement(track);
+                if (renderEl && source.htmlVideoEl !== renderEl) {
+                    source.htmlVideoEl = renderEl;
+                    if (renderEl !== track.trackEl && renderEl.paused) {
+                        // generated (filtered) track element is created detached and never started by app.js
+                        renderEl.play().catch(function (e) { console.warn('setVideoSourceTrack: play() failed', e); });
+                    }
+                }
             } else if (fallbackEl) {
                 source.track = null;
                 source.mediaStream = null;
