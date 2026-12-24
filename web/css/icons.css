@@ -4,8 +4,9 @@
 	font-weight: normal;
 	font-style: normal;
 }
-[class^="qp-media-"],
-[class*=" qp-media-"] {
+[class^="qp-media-"], [class*=" qp-media-"] {
+  /* use !important to prevent issues with browser extensions that change fonts */
+  font-family: 'qplatform-media' !important;
   speak: none;
   font-style: normal;
   font-weight: normal;
@@ -21,11 +22,6 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-size: 28px;
-}
-[class^="qp-media-"]:before,
-[class*=" qp-media-"]:before {
-  /* use !important to prevent issues with browser extensions that change fonts */
-  font-family: 'qplatform-media' !important;
 }
 
 .qp-media-right-arrow-circle:before {

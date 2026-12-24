@@ -42,7 +42,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'stat',
             type:  'Media/card/stat',
             title: 'Stat card',
-            emoji: '📊',
+            icon:  '{{Q}}/img/icons/stat.png',
             fields: [
                 { name: 'value',  label: 'Number',  placeholder: '4.2' },
                 { name: 'unit',   label: 'Unit',    placeholder: 'T' },
@@ -56,7 +56,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'glossary',
             type:  'Media/card/glossary',
             title: 'Definition',
-            emoji: '📖',
+            icon:  '{{Q}}/img/icons/glossary.png',
             fields: [
                 { name: 'term',       label: 'Term',       placeholder: 'LIDAR' },
                 { name: 'definition', label: 'Definition', placeholder: 'Light detection and ranging...', textarea: true },
@@ -69,7 +69,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'quote',
             type:  'Media/card/quote',
             title: 'Quote',
-            emoji: '💬',
+            icon:  '{{Q}}/img/icons/quote.png',
             fields: [
                 { name: 'quote',   label: 'Quote',   placeholder: '"The best way to..."', textarea: true },
                 { name: 'speaker', label: 'Speaker', placeholder: 'Sam Altman' },
@@ -81,7 +81,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'profile',
             type:  'Media/card/profile',
             title: 'Profile',
-            emoji: '👤',
+            icon:  '{{Q}}/img/icons/profile.png',
             fields: [
                 { name: 'name',    label: 'Name',    placeholder: 'Andrej Karpathy' },
                 { name: 'handle',  label: 'Handle',  placeholder: '@karpathy' },
@@ -95,7 +95,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'article',
             type:  'Media/card/article',
             title: 'Article',
-            emoji: '📰',
+            icon:  '{{Q}}/img/icons/article.png',
             fields: [
                 { name: 'title',       label: 'Headline',  placeholder: 'AI investment surges...' },
                 { name: 'publication', label: 'Source',    placeholder: 'Bloomberg' },
@@ -109,7 +109,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'comparison',
             type:  'Media/card/comparison',
             title: 'Comparison',
-            emoji: '⚖️',
+            icon:  '{{Q}}/img/icons/comparison.png',
             fields: [
                 { name: 'left.label',  label: 'Left label',  placeholder: 'OpenAI' },
                 { name: 'left.value',  label: 'Left value',  placeholder: '$157B' },
@@ -119,18 +119,20 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
         }
     ];
 
-    // Register each card type with the shared Visualizations picker, which
-    // appears as a single item in the + menu.
     Q.each(cards, function (i, card) {
-        Q.Media.Visualizations.register({
-            key:     'card_' + card.key,
-            title:   card.title,
-            emoji:   card.emoji,
-            weight:  i,
-            handler: function () { _showComposer(card); }
+        tool.chatTool.addMenuItem('card_' + card.key, {
+            title:     card.title,
+            icon:      card.icon,
+            className: 'Media_card_chat_' + card.key,
+            handler:   _makeHandler(card)
         });
     });
-    Q.Media.Visualizations.addMenuItem(tool.chatTool);
+
+    function _makeHandler(card) {
+        return function () {
+            _showComposer(card);
+        };
+    }
 
     function _showComposer(card) {
         var $form = $('<div class="Media_card_composer"></div>');
