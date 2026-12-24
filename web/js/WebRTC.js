@@ -7346,6 +7346,16 @@
         function initWithNodeServer(socketServer, turnCredentials) {
             log('initWithNodeServer');       
 
+            // Limited mode: requested explicitly (topology: 'limited'), or turned on in the room's limits settings.
+            // In the second case the client still sends topology 'auto', so the server can keep a room that is
+            // in progress in the mode it started with; the client then works in either mode.
+            var useLimitedMode = (function () {
+                if (_options.topology === 'limited') return true;
+                if (_options.topology !== 'auto' || !_roomStream) return false;
+                var limits = _roomStream.getAttribute('limits');
+                return !!(limits && limits.active === true && limits.limitedMode === true);
+            })();
+
             var filterStreams = function (streams) {
                 if(!_roomStream.testWriteLevel('contribute')) {
                     return [];
@@ -7383,7 +7393,7 @@
                             cameraIsNotAllowed = true;
                         }
 
-                        if(screensharingTracks.length != 0 && (_options.topology==='limited'||!module.hasPermission('screen'))) {
+                        if(screensharingTracks.length != 0 && (useLimitedMode||!module.hasPermission('screen'))) {
                             for(let t in screensharingTracks) {
                                 screensharingTracks[t].stop();
                                 streams[s].removeTrack(screensharingTracks[t]);
@@ -7444,7 +7454,7 @@
                 });
 
                 bindConferenceEvents(webrtcSignalingLib);
-                if (_options.topology === 'limited' && Q.Media.WebRTC.LimitedConferenceStage) {
+                if (useLimitedMode && Q.Media.WebRTC.LimitedConferenceStage) {
                     if (_limitedConferenceStage) _limitedConferenceStage.close();
                     _limitedConferenceStage = new Q.Media.WebRTC.LimitedConferenceStage({app:webrtcSignalingLib,container:_roomsMedia});
                 }
@@ -7649,9 +7659,9 @@
                 return null;
             };
 
-            // Load the experimental subclass only when explicitly requested.
+            // Load the experimental subclass only when limited mode is requested.
             function initSelectedTransport() {
-                if (_options.topology !== 'limited') return initConference();
+                if (!useLimitedMode) return initConference();
                 if (Q.Media.WebRTC.LimitedConferenceStage) return initConference();
                 Q.addScript([
                     '{{Media}}/js/tools/webrtc/LimitedTransport.js',

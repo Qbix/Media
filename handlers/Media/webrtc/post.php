@@ -495,11 +495,12 @@ function Media_webrtc_post($params = array())
         }
 
         $webrtcStream = Streams_Stream::fetch($loggedInUserId, $publisherId, $streamName);
-        if(!$webrtcStream->testAdminLevel('max')) {
+        if(!$webrtcStream->testAdminLevel('manage')) {
             throw new Users_Exception_NotAuthorized();
         }
 
-
+        // By default only the slot counts apply: time limits (taking a slot away from its holder
+        // when someone waits) and limited mode are turned on separately in the limits settings.
         if($actionToDo == 'on') {
             $limits = $webrtcStream->getAttribute('limits', null);
             if(is_null($limits)) {
@@ -508,11 +509,16 @@ function Media_webrtc_post($params = array())
                     'video' => 1,
                     'audio' => 1,
                     'minimalTimeOfUsingSlot' => 20000,
-                    'timeBeforeForceUserToDisconnect' => 10000
+                    'timeBeforeForceUserToDisconnect' => 10000,
+                    'timeLimits' => false,
+                    'limitedMode' => false
                 ]);
 
             } else {
                 $limits['active'] = true;
+                if (!isset($limits['timeLimits'])) {
+                    $limits['timeLimits'] = false;
+                }
                 $webrtcStream->setAttribute('limits', $limits);
             }
             
@@ -526,7 +532,9 @@ function Media_webrtc_post($params = array())
                     'video' => 1,
                     'audio' => 1,
                     'minimalTimeOfUsingSlot' => 20000,
-                    'timeBeforeForceUserToDisconnect' => 10000
+                    'timeBeforeForceUserToDisconnect' => 10000,
+                    'timeLimits' => false,
+                    'limitedMode' => false
                 ]);
 
             } else {
@@ -555,25 +563,54 @@ function Media_webrtc_post($params = array())
     } else if(Q_Request::slotName('updateLimits')) {
         $streamName = Q::ifset($params, 'streamName', null);
         $publisherId = Q::ifset($params, 'publisherId', null);
-        $minimalTimeOfUsingSlot = Q::ifset($params, 'timeToTalk', null);
-        $timeBeforeForceUserToDisconnect = Q::ifset($params, 'timeToEnd', null);
-        $videoSlots = Q::ifset($params, 'videoSlots', null);
-        $audioSlots = Q::ifset($params, 'audioSlots', null);
-
         $webrtcStream = Streams_Stream::fetch($loggedInUserId, $publisherId, $streamName);
-        if(!$webrtcStream->testAdminLevel('max')) {
+        if(!$webrtcStream->testAdminLevel('manage')) {
             throw new Users_Exception_NotAuthorized();
         }
 
         $limits = $webrtcStream->getAttribute('limits', null);
+        if (!is_array($limits)) {
+            $limits = array('active' => false);
+        }
 
-        $newLimits = [
-            'active' => is_null($limits) ? false : $limits['active'],
-            'video' => $videoSlots,
-            'audio' => $audioSlots,
-            'minimalTimeOfUsingSlot' => $minimalTimeOfUsingSlot,
-            'timeBeforeForceUserToDisconnect' => $timeBeforeForceUserToDisconnect
-        ];
+        // Fields that are not sent keep their current values. Numbers are stored as numbers,
+        // since limited mode rejects slot counts that are not integers.
+        $toCount = function ($name, $value) {
+            if (!is_numeric($value) || intval($value) != $value || intval($value) < 0) {
+                throw new Q_Exception_WrongValue(array('field' => $name, 'range' => 'a whole number, 0 or more', 'value' => $value));
+            }
+            return intval($value);
+        };
+        $toBool = function ($value) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        };
+        $newLimits = $limits;
+        $newLimits['active'] = !empty($limits['active']);
+        $fields = array(
+            'videoSlots' => 'video',
+            'audioSlots' => 'audio',
+            'timeToTalk' => 'minimalTimeOfUsingSlot',
+            'timeToEnd' => 'timeBeforeForceUserToDisconnect'
+        );
+        foreach ($fields as $param => $name) {
+            if (isset($params[$param]) && $params[$param] !== '') {
+                $newLimits[$name] = $toCount($param, $params[$param]);
+            }
+        }
+        // screen slots (limited mode only); empty means "same as video slots"
+        if (isset($params['screenSlots'])) {
+            if ($params['screenSlots'] === '') {
+                unset($newLimits['screen']);
+            } else {
+                $newLimits['screen'] = $toCount('screenSlots', $params['screenSlots']);
+            }
+        }
+        if (isset($params['timeLimits'])) {
+            $newLimits['timeLimits'] = $toBool($params['timeLimits']);
+        }
+        if (isset($params['limitedMode'])) {
+            $newLimits['limitedMode'] = $toBool($params['limitedMode']);
+        }
 
         $webrtcStream->setAttribute('limits', $newLimits);
 

@@ -595,7 +595,9 @@
 
                             }
 
-                            cntDown();
+                            //waitingTime is null when the room has no time limits: show the icon without a countdown;
+                            //it is removed when the participant gets the slot
+                            if (waitingTime != null) cntDown();
                         } else {
                             let micRequestCon = document.createElement('DIV');
                             micRequestCon.className = 'Media_webrtc_mic_request_con';
@@ -631,7 +633,9 @@
 
                             }
 
-                            cntDown();
+                            //waitingTime is null when the room has no time limits: show the icon without a countdown;
+                            //it is removed when the participant gets the slot
+                            if (waitingTime != null) cntDown();
                         }
 
                     };

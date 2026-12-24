@@ -36,6 +36,9 @@
         tool.formInputs = {
             videoSlots: null,
             audioSlots: null,
+            screenSlots: null,
+            limitedMode: null,
+            timeLimits: null,
             timeToSpeak: null,
             timeToEnd: null,
         };
@@ -169,7 +172,7 @@
 
                     let limitsToggleLabel = document.createElement('DIV');
                     limitsToggleLabel.className = 'webrtc-permissions-limitss-toggle-label';
-                    limitsToggleLabel.innerHTML = 'Time Limits:';
+                    limitsToggleLabel.innerHTML = 'Slot limits:';
                     limitsToggleCon.appendChild(limitsToggleLabel);
 
                     let limitsToggleCover = document.createElement('DIV');
@@ -189,6 +192,9 @@
                         limitsToggleCheckbox.classList.add('Q_working');
                         tool.turnLimitsOnOrOff(limitsToggleCheckbox.checked ? 'on' : 'off').then(function () {
                             limitsToggleCheckbox.classList.remove('Q_working');
+                            return tool.loadRoomStream().then(function () {
+                                tool.updateInputValues();
+                            });
                         }).catch(function (e) {
                             console.error(e);
                             limitsToggleCheckbox.classList.remove('Q_working');
@@ -210,118 +216,116 @@
                 }
 
             
-                function createForm() {    
+                function createForm() {
                     let formContainer = document.createElement('DIV');
                     formContainer.className = 'limits-form-container';
 
-                    let videoNumCon = document.createElement('DIV');
-                    videoNumCon.className = 'limits-form-param limits-manager-video-con';
-                    formContainer.appendChild(videoNumCon);
-                    
-                    let videoNumText = document.createElement('DIV');
-                    videoNumText.className = 'limits-form-label';
-                    videoNumText.innerHTML = 'Video Slots';
-                    videoNumCon.appendChild(videoNumText);
-    
-                    let videoNumInputCon = document.createElement('DIV');
-                    videoNumInputCon.className = 'limits-form-input';
-                    videoNumCon.appendChild(videoNumInputCon);
+                    function addRow(className, labelText, input, hintText) {
+                        let row = document.createElement('DIV');
+                        row.className = 'limits-form-param ' + className;
+                        formContainer.appendChild(row);
 
-                    let videoNumInput = document.createElement('INPUT');
-                    videoNumInput.className = 'limits-form-num-input limits-manager-video-input';
-                    videoNumInput.type = 'number';
-                    videoNumInputCon.appendChild(videoNumInput);
-                    tool.formInputs.videoSlots = videoNumInput;
-                    
-                    let audioNumCon = document.createElement('DIV');
-                    audioNumCon.className = 'limits-form-param limits-manager-audio-con';
-                    formContainer.appendChild(audioNumCon);
-                    
-                    let audioNumText = document.createElement('DIV');
-                    audioNumText.className = 'limits-form-label';
-                    audioNumText.innerHTML = 'Audio Slots';
-                    audioNumCon.appendChild(audioNumText);
-    
-                    let audioNumInputCon = document.createElement('DIV');
-                    audioNumInputCon.className = 'limits-form-input';
-                    audioNumCon.appendChild(audioNumInputCon);
+                        let label = document.createElement('DIV');
+                        label.className = 'limits-form-label';
+                        label.innerHTML = labelText;
+                        if (hintText) {
+                            let hint = document.createElement('DIV');
+                            hint.className = 'limits-form-hint';
+                            hint.innerHTML = hintText;
+                            label.appendChild(hint);
+                        }
+                        row.appendChild(label);
 
-                    let audioNumInput = document.createElement('INPUT');
-                    audioNumInput.className = 'limits-manager-audio-input';
-                    audioNumInput.type = 'number';
-                    audioNumInputCon.appendChild(audioNumInput);
-                    tool.formInputs.audioSlots = audioNumInput;
-                    
-                    let timeToTalkCon = document.createElement('DIV');
-                    timeToTalkCon.className = 'limits-form-param limits-manager-time-speak';
-                    formContainer.appendChild(timeToTalkCon);
-                    
-                    let timeToTalkText = document.createElement('DIV');
-                    timeToTalkText.className = 'limits-form-label';
-                    timeToTalkText.innerHTML = 'Time for speaker (seconds)';
-                    timeToTalkCon.appendChild(timeToTalkText);
+                        let inputCon = document.createElement('DIV');
+                        inputCon.className = 'limits-form-input';
+                        inputCon.appendChild(input);
+                        row.appendChild(inputCon);
+                        return input;
+                    }
+                    function numberInput(className, placeholder) {
+                        let input = document.createElement('INPUT');
+                        input.className = 'limits-form-num-input ' + className;
+                        input.type = 'number';
+                        input.min = '0';
+                        input.step = '1';
+                        if (placeholder) input.placeholder = placeholder;
+                        return input;
+                    }
+                    function checkbox(className) {
+                        let input = document.createElement('INPUT');
+                        input.className = 'limits-form-checkbox ' + className;
+                        input.type = 'checkbox';
+                        return input;
+                    }
 
-                    let timeToTalkInputCon = document.createElement('DIV');
-                    timeToTalkInputCon.className = 'limits-form-input';
-                    timeToTalkCon.appendChild(timeToTalkInputCon);
+                    tool.formInputs.videoSlots = addRow('limits-manager-video-con', 'Video slots',
+                        numberInput('limits-manager-video-input'),
+                        'Cameras on at the same time. A speaker without camera also takes one, for the avatar.');
+                    tool.formInputs.audioSlots = addRow('limits-manager-audio-con', 'Audio slots',
+                        numberInput('limits-manager-audio-input'),
+                        'Microphones on at the same time.');
 
-                    let timeToTalkInput = document.createElement('INPUT');
-                    timeToTalkInput.className = 'limits-manager-time-speak-i';
-                    timeToTalkInput.type = 'number';
-                    timeToTalkInputCon.appendChild(timeToTalkInput);
-                    tool.formInputs.timeToSpeak = timeToTalkInput;
-                    
-                    let timeToEndCon = document.createElement('DIV');
-                    timeToEndCon.className = 'limits-form-param limits-manager-time-speak-end';
-                    formContainer.appendChild(timeToEndCon);
-                    
-                    let timeToEndText = document.createElement('DIV');
-                    timeToEndText.className = 'limits-form-label';
-                    timeToEndText.innerHTML = 'Time for speaker to finish';
-                    timeToEndCon.appendChild(timeToEndText);
+                    tool.formInputs.limitedMode = addRow('limits-manager-limited-mode', 'Limited mode',
+                        checkbox('limits-manager-limited-mode-i'),
+                        'Speakers connect to each other directly; everyone else receives them through a tree of participants instead of a full mesh. Up to 20 people. Takes effect the next time the room starts (after everyone has left).');
+                    tool.formInputs.screenSlots = addRow('limits-manager-screen-con', 'Screen slots',
+                        numberInput('limits-manager-screen-input', 'same as video'),
+                        'Limited mode only: screen shares at the same time, separate from cameras. Empty: same as video slots; 0: no screen sharing.');
 
-                    let timeToEndInputCon = document.createElement('DIV');
-                    timeToEndInputCon.className = 'limits-form-input';
-                    timeToEndCon.appendChild(timeToEndInputCon);
+                    tool.formInputs.timeLimits = addRow('limits-manager-time-limits', 'Time limits',
+                        checkbox('limits-manager-time-limits-i'),
+                        'When someone is waiting for a slot, take it away from the person who has held one the longest, after the times below. Off: people wait until someone turns their mic or camera off.');
+                    tool.formInputs.timeToSpeak = addRow('limits-manager-time-speak', 'Time for speaker (seconds)',
+                        numberInput('limits-manager-time-speak-i'));
+                    tool.formInputs.timeToEnd = addRow('limits-manager-time-speak-end', 'Time for speaker to finish (seconds)',
+                        numberInput('limits-manager-time-end-i'));
 
-                    let timeToEndInput = document.createElement('INPUT');
-                    timeToEndInput.className = 'limits-manager-time-end-i';
-                    timeToEndInput.type = 'number';
-                    timeToEndInputCon.appendChild(timeToEndInput);
-                    tool.formInputs.timeToEnd = timeToEndInput;
-                    
+                    tool.formInputs.limitedMode.addEventListener('change', function () {
+                        tool.updateDependentInputs();
+                    });
+                    tool.formInputs.timeLimits.addEventListener('change', function () {
+                        tool.updateDependentInputs();
+                    });
+
                     let buttons = document.createElement('DIV');
                     buttons.className = 'limits-manager-buttons';
                     formContainer.appendChild(buttons);
-    
+
                     let saveBtn = document.createElement('BUTTON');
                     saveBtn.className = 'Q_button';
                     saveBtn.innerHTML = 'Save';
                     buttons.appendChild(saveBtn);
-    
+
+                    function seconds(input) {
+                        return input.value === '' ? '' : Math.round(parseFloat(input.value) * 1000);
+                    }
+
                     saveBtn.addEventListener('click', function () {
-                        return new Promise(function (resolve, reject) {
-                            Q.req("Media/webrtc", ['updateLimits'], function (err, response) {
-                                var msg = Q.firstErrorMessage(err, response && response.errors);
-    
-                                if (msg) {
-                                    reject(msg);
-                                    console.error(msg);
-                                    return;
-                                }
-    
-                                resolve()
-                            }, {
-                                method: 'post',
-                                fields: {
-                                    publisherId: tool.roomStream.fields.publisherId,
-                                    streamName: tool.roomStream.fields.name,
-                                    videoSlots: parseInt(videoNumInput.value),
-                                    audioSlots: parseInt(audioNumInput.value),
-                                    timeToTalk: parseInt(timeToTalkInput.value) * 1000,
-                                    timeToEnd: parseInt(timeToEndInput.value) * 1000,
-                                }
+                        saveBtn.classList.add('Q_working');
+                        Q.req("Media/webrtc", ['updateLimits'], function (err, response) {
+                            saveBtn.classList.remove('Q_working');
+                            var msg = Q.firstErrorMessage(err, response && response.errors);
+                            if (msg) {
+                                console.error(msg);
+                                Q.alert(msg);
+                                return;
+                            }
+                            tool.loadRoomStream().then(function () {
+                                tool.updateInputValues();
                             });
+                        }, {
+                            method: 'post',
+                            fields: {
+                                publisherId: tool.roomStream.fields.publisherId,
+                                streamName: tool.roomStream.fields.name,
+                                videoSlots: tool.formInputs.videoSlots.value,
+                                audioSlots: tool.formInputs.audioSlots.value,
+                                screenSlots: tool.formInputs.screenSlots.value,
+                                limitedMode: tool.formInputs.limitedMode.checked,
+                                timeLimits: tool.formInputs.timeLimits.checked,
+                                timeToTalk: seconds(tool.formInputs.timeToSpeak),
+                                timeToEnd: seconds(tool.formInputs.timeToEnd),
+                            }
                         });
                     });
 
@@ -329,26 +333,33 @@
                 }
 
             },
+            updateDependentInputs: function () {
+                var tool = this;
+                let limits = tool.roomStream.getAttribute('limits');
+                let active = !!(limits && limits.active);
+                tool.formInputs.screenSlots.disabled = !active || !tool.formInputs.limitedMode.checked;
+                tool.formInputs.timeToSpeak.disabled = !active || !tool.formInputs.timeLimits.checked;
+                tool.formInputs.timeToEnd.disabled = !active || !tool.formInputs.timeLimits.checked;
+            },
             updateInputValues: function () {
                 var tool = this;
                 let limits = tool.roomStream.getAttribute('limits');
-                if(limits && limits.active) {
-                    tool.formInputs.videoSlots.disabled = false;
-                    tool.formInputs.audioSlots.disabled = false;
-                    tool.formInputs.timeToSpeak.disabled = false;
-                    tool.formInputs.timeToEnd.disabled = false;
-                    tool.limitsToggleCheckbox.checked = true;
-                    tool.formInputs.videoSlots.value = limits.video;
-                    tool.formInputs.audioSlots.value = limits.audio;
+                let active = !!(limits && limits.active);
+                tool.limitsToggleCheckbox.checked = active;
+                for (let name in tool.formInputs) {
+                    tool.formInputs[name].disabled = !active;
+                }
+                if (limits) {
+                    tool.formInputs.videoSlots.value = limits.video != null ? limits.video : '';
+                    tool.formInputs.audioSlots.value = limits.audio != null ? limits.audio : '';
+                    tool.formInputs.screenSlots.value = limits.screen != null ? limits.screen : '';
+                    tool.formInputs.limitedMode.checked = limits.limitedMode === true;
+                    //rooms saved before this setting existed had time limits
+                    tool.formInputs.timeLimits.checked = limits.timeLimits !== false;
                     tool.formInputs.timeToSpeak.value = limits.minimalTimeOfUsingSlot ? limits.minimalTimeOfUsingSlot / 1000 : 0;
                     tool.formInputs.timeToEnd.value = limits.timeBeforeForceUserToDisconnect ? limits.timeBeforeForceUserToDisconnect / 1000 : 0;
-                } else {
-                    tool.limitsToggleCheckbox.checked = false;
-                    tool.formInputs.videoSlots.disabled = true;
-                    tool.formInputs.audioSlots.disabled = true;
-                    tool.formInputs.timeToSpeak.disabled = true;
-                    tool.formInputs.timeToEnd.disabled = true;
                 }
+                tool.updateDependentInputs();
             }
         }
     );

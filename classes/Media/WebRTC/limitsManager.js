@@ -323,18 +323,25 @@ module.exports = function (socket, io) {
                         if (limitsConfig != null) {
                             socket.webrtcRoom.limits.active = true;
     
+                            //the settings form used to save numbers as strings; limited mode requires numbers
                             if (limitsConfig['video'] != null) {
-                                socket.webrtcRoom.limits.video = limitsConfig['video'];
+                                socket.webrtcRoom.limits.video = Number(limitsConfig['video']);
                             }
                             if (limitsConfig['audio'] != null) {
-                                socket.webrtcRoom.limits.audio = limitsConfig['audio'];
+                                socket.webrtcRoom.limits.audio = Number(limitsConfig['audio']);
+                            }
+                            if (limitsConfig['screen'] != null) {
+                                socket.webrtcRoom.limits.screen = Number(limitsConfig['screen']);
                             }
                             if (limitsConfig['minimalTimeOfUsingSlot'] != null) {
-                                socket.webrtcRoom.limits.minimalTimeOfUsingSlot = limitsConfig['minimalTimeOfUsingSlot'];
+                                socket.webrtcRoom.limits.minimalTimeOfUsingSlot = Number(limitsConfig['minimalTimeOfUsingSlot']);
                             }
                             if (limitsConfig['timeBeforeForceUserToDisconnect'] != null) {
-                                socket.webrtcRoom.limits.timeBeforeForceUserToDisconnect = limitsConfig['timeBeforeForceUserToDisconnect'];
+                                socket.webrtcRoom.limits.timeBeforeForceUserToDisconnect = Number(limitsConfig['timeBeforeForceUserToDisconnect']);
                             }
+                            //false: a slot is never taken away from its holder; requests wait until someone releases one.
+                            //Rooms saved before this setting existed keep time limits.
+                            socket.webrtcRoom.limits.timeLimits = limitsConfig['timeLimits'] !== false;
                         }
                         log('roomManager: currentRoom.limits', socket.webrtcRoom.limits);
         
@@ -979,7 +986,18 @@ module.exports = function (socket, io) {
     
                 //sum up all waiting time
                 let queueUser = socket.webrtcRoom.cameraRequestsQueue[socket.webrtcRoom.cameraRequestsQueue.length - 1];
-                if(queueUser) {
+                if (!timeLimitsOn()) {
+                    //nobody will be forced to give his slot, so the waiting time is unknown (null)
+                    waitingTime = null;
+                    queueItem = {
+                        participant: socket.webrtcParticipant,
+                        audio: options.audio === true ? true : false,
+                        timeAdded: Date.now(),
+                        waitingTime: null,
+                        requestType: options.requestType
+                    };
+                    socket.webrtcRoom.cameraRequestsQueue.push(queueItem);
+                } else if(queueUser) {
                     let timePassed = Date.now() - queueUser.timeAdded;
                     let tileLeftToWait = queueUser.waitingTime - timePassed;
                     waitingTime = waitingTime + tileLeftToWait + socket.webrtcRoom.limits.minimalTimeOfUsingSlot;
@@ -1165,7 +1183,10 @@ module.exports = function (socket, io) {
                     latestRequestForMicSlot = lastItemInVideoSlotQueue;
                 }
     
-                if (latestRequestForMicSlot) {
+                if (!timeLimitsOn()) {
+                    //nobody will be forced to give his slot, so the waiting time is unknown (null)
+                    waitingTime = null;
+                } else if (latestRequestForMicSlot) {
                     let timePassed = Date.now() - latestRequestForMicSlot.timeAdded;
                     let tileLeftToWait = latestRequestForMicSlot.waitingTime - timePassed;
                     waitingTime = waitingTime + tileLeftToWait + socket.webrtcRoom.limits.minimalTimeOfUsingSlot;
@@ -1219,7 +1240,20 @@ module.exports = function (socket, io) {
             return null
         }
     
+        //whether slots are taken away from their holders after minimalTimeOfUsingSlot (+ timeBeforeForceUserToDisconnect)
+        //when someone is waiting for one. If not, requests wait in the queue until a holder turns his mic/camera off.
+        function timeLimitsOn() {
+            return !!(socket.webrtcRoom && socket.webrtcRoom.limits && socket.webrtcRoom.limits.timeLimits !== false);
+        }
+
+        //the time a user who just got a slot may keep it, shown as a countdown to him; null if he may keep it
+        function timeProvided(someoneIsWaiting) {
+            return someoneIsWaiting && timeLimitsOn() ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null;
+        }
+
         function getUserWhoUsesCameraMostOfAll() {
+            //without time limits nobody is forced to give his slot away
+            if (!timeLimitsOn()) return undefined;
             var participants = socket.webrtcRoom.getParticipants();
             var tracks = [];
             for (let p in participants) {
@@ -1272,6 +1306,8 @@ module.exports = function (socket, io) {
         }
     
         function getUserWhoUsesMicMostOfAll() {
+            //without time limits nobody is forced to give his slot away
+            if (!timeLimitsOn()) return undefined;
             var participants = socket.webrtcRoom.getParticipants();
             var tracks = [];
             for (let p in participants) {
@@ -1353,6 +1389,7 @@ module.exports = function (socket, io) {
                 }
     
                 let reserveThisAudioSlotForNextUserInQueue = function (nextItemInMicQueue, reserveOnlyVideoSlot) {
+                    if (!timeLimitsOn()) return; //without time limits the next user waits until a holder releases a slot
                     log('giveVideoSlotToNextUser if1: reserveThisAudioSlotForNextUserInQueue', nextItemInMicQueue.participant.id)
                     let userWhoJustGotAudioSlot = giveCameraTo;
                     if(!reserveOnlyVideoSlot) {
@@ -1368,6 +1405,7 @@ module.exports = function (socket, io) {
                 }
     
                 let reserveThisVideoSlotForNextUserInQueue = function (nextItemInCameraQueue, withoutTimer) {
+                    if (!timeLimitsOn()) return; //without time limits the next user waits until a holder releases a slot
                     log('giveVideoSlotToNextUser if1: reserveThisVideoSlotForNextUserInQueue', nextItemInCameraQueue.participant.id)
                     let userWhoJustGotVideoSlot = giveCameraTo;
                     userWhoJustGotVideoSlot.cameraRequestCountdown.userWhoRequested = nextItemInCameraQueue.participant;
@@ -1404,7 +1442,7 @@ module.exports = function (socket, io) {
                     log('giveVideoSlotToNextUser: if1 timeDiff', timeDiff)
     
                     //if there is one more (next) user in queue, set limit provided time for current user who got slot via sending timeProvided option, it will show countdown timer on client side
-                    socket.to(giveCameraTo.id).emit('Media/webrtc/canITurnMicOn', { ...limitedMicQueue.grantFields(socket, giveCameraTo), type: 'answer', answerValue: true, timeProvided: (nextAudioRequestInQueue || nextVideoRequestInQueue) ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null, limit: socket.webrtcRoom.limits.audio });
+                    socket.to(giveCameraTo.id).emit('Media/webrtc/canITurnMicOn', { ...limitedMicQueue.grantFields(socket, giveCameraTo), type: 'answer', answerValue: true, timeProvided: timeProvided(!!(nextAudioRequestInQueue || nextVideoRequestInQueue)), limit: socket.webrtcRoom.limits.audio });
                     
                     if(nextAudioRequestInQueue || nextVideoRequestInQueue) reserveThisAudioSlotForNextUserInQueue(nextAudioRequestInQueue || nextVideoRequestInQueue, true);
                     if(nextVideoRequestInQueue) reserveThisVideoSlotForNextUserInQueue(nextVideoRequestInQueue, true);
@@ -1424,7 +1462,7 @@ module.exports = function (socket, io) {
                     let nextVideoRequestInQueue = getNextUserFromCameraRequestsQueue();
     
                     //if there is one more (next) user in queue, set limit provided time for current user who got slot via sending timeProvided option, it will show countdown timer on client side
-                    socket.to(giveCameraTo.id).emit('Media/webrtc/' + queueItem.requestType, { ...limitedMicQueue.grantFields(socket, giveCameraTo), type: 'answer', answerValue: true, timeProvided: nextVideoRequestInQueue ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null, limit: socket.webrtcRoom.limits.video });
+                    socket.to(giveCameraTo.id).emit('Media/webrtc/' + queueItem.requestType, { ...limitedMicQueue.grantFields(socket, giveCameraTo), type: 'answer', answerValue: true, timeProvided: timeProvided(!!nextVideoRequestInQueue), limit: socket.webrtcRoom.limits.video });
                     
                     if(nextVideoRequestInQueue) reserveThisVideoSlotForNextUserInQueue(nextVideoRequestInQueue);
     
@@ -1443,12 +1481,14 @@ module.exports = function (socket, io) {
                 log('giveVideoSlotToNextUser if2')
                 //if someone disabled before the time when the former user should be forced to turn his camera off, give his camera slot
                 //to the next user in queue of camera requests
-                let firstUserInQueue = socket.webrtcRoom.cameraRequestsQueue[socket.webrtcRoom.cameraRequestsQueue.length - 1];
+                //without time limits nobody is reserved, so the slot goes to whoever has waited longest
+                let firstUserInQueue = !timeLimitsOn() ? socket.webrtcRoom.cameraRequestsQueue[0] : socket.webrtcRoom.cameraRequestsQueue[socket.webrtcRoom.cameraRequestsQueue.length - 1];
     
                 if (!firstUserInQueue) return;
     
-                //add track to the rom to occupy video slot
-                let newTrack = new WebRTC.Track('video');
+                //add track to the rom to occupy video slot; a mic request takes it for the avatar (as in if1 above),
+                //so that the slot is freed again when that user turns his mic off
+                let newTrack = new WebRTC.Track(firstUserInQueue.requestType == 'canITurnMicOn' ? 'videoavatar' : 'video');
                 firstUserInQueue.participant.tracks.push(newTrack);
     
                 let removeItemFromQueue = function () {
@@ -1474,6 +1514,7 @@ module.exports = function (socket, io) {
                 }
     
                 let reserveThisVideoSlotForNextUserInQueue = function (nextItemInCameraQueue) {
+                    if (!timeLimitsOn()) return; //without time limits the next user waits until a holder releases a slot
                     let userWhoJustGotVideoStream = firstUserInQueue;
                     userWhoJustGotVideoStream.participant.cameraRequestCountdown.userWhoRequested = nextItemInCameraQueue.participant;
                     userWhoJustGotVideoStream.participant.cameraRequestCountdown.queueItem = nextItemInCameraQueue;
@@ -1535,7 +1576,8 @@ module.exports = function (socket, io) {
                 let waitingTime = queueItem.waitingTime;
                 let timePassed = Date.now() - timeAdded;
     
-                let newWaitingTime = (waitingTime - timePassed) - timeDiff;
+                //null: unknown, nobody will be forced to give his slot (time limits are off)
+                let newWaitingTime = waitingTime == null ? null : (waitingTime - timePassed) - timeDiff;
                 let emitMsg = {
                     fromSid: queueItem.participant.id,
                     waitingTime: newWaitingTime
@@ -1615,6 +1657,7 @@ module.exports = function (socket, io) {
             }
     
             let reserveThisAudioSlotForNextUserInQueue = function(nextItemInMicQueue) {
+                if (!timeLimitsOn()) return; //without time limits the next user waits until a holder releases a slot
                 let userWhoJustGotAudioAndVideoSlots = userWhoRequestedAudioAndVideoSlots;
                 userWhoJustGotAudioAndVideoSlots.micRequestCountdown.userWhoRequested = nextItemInMicQueue.participant;
                 userWhoJustGotAudioAndVideoSlots.micRequestCountdown.queueItem = nextItemInMicQueue;
@@ -1627,6 +1670,7 @@ module.exports = function (socket, io) {
             }
     
             let reserveThisVideoSlotForNextUserInQueue = function(nextItemInCameraQueue, withoutTimer) {
+                if (!timeLimitsOn()) return; //without time limits the next user waits until a holder releases a slot
                 let userWhoJustGotAudioAndVideoSlots = userWhoRequestedAudioAndVideoSlots;
                 userWhoJustGotAudioAndVideoSlots.cameraRequestCountdown.userWhoRequested = nextItemInCameraQueue.participant;
                 userWhoJustGotAudioAndVideoSlots.cameraRequestCountdown.queueItem = nextItemInCameraQueue;
@@ -1669,7 +1713,7 @@ module.exports = function (socket, io) {
                 socket.to(userWhoRequestedAudioAndVideoSlots.id).emit('Media/webrtc/canITurnMicOn', { ...limitedMicQueue.grantFields(socket, userWhoRequestedAudioAndVideoSlots),
                     type: 'answer',
                     answerValue: true,
-                    timeProvided: nextItemInMicQueue || nextItemInCameraQueue ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null,
+                    timeProvided: timeProvided(!!(nextItemInMicQueue || nextItemInCameraQueue)),
                     limit: socket.webrtcRoom.limits.audio
                 });
                 if(nextItemInMicQueue != null || nextItemInCameraQueue != null) reserveThisAudioSlotForNextUserInQueue(nextItemInMicQueue)
@@ -1683,7 +1727,7 @@ module.exports = function (socket, io) {
                 socket.to(userWhoRequestedAudioAndVideoSlots.id).emit('Media/webrtc/canITurnCameraOn', {
                     type: 'answer',
                     answerValue: true,
-                    timeProvided: nextItemInCameraQueue ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null,
+                    timeProvided: timeProvided(!!nextItemInCameraQueue),
                     limit: socket.webrtcRoom.limits.audio
                 });
                 if(nextItemInCameraQueue != null) reserveThisVideoSlotForNextUserInQueue(nextItemInCameraQueue)
@@ -1699,8 +1743,8 @@ module.exports = function (socket, io) {
                 socket.to(userWhoRequestedAudioAndVideoSlots.id).emit('Media/webrtc/canITurnCameraAndMicOn', { ...limitedMicQueue.grantFields(socket, userWhoRequestedAudioAndVideoSlots),
                     type: 'answer',
                     answerValue: true,
-                    timeProvidedForAudio: nextItemInMicQueue ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null,
-                    timeProvidedForVideo: nextItemInCameraQueue ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null,
+                    timeProvidedForAudio: timeProvided(!!nextItemInMicQueue),
+                    timeProvidedForVideo: timeProvided(!!nextItemInCameraQueue),
                     limit: socket.webrtcRoom.limits.audio
                 });
                 if(nextItemInMicQueue != null) reserveThisAudioSlotForNextUserInQueue(nextItemInMicQueue)
@@ -1773,10 +1817,10 @@ module.exports = function (socket, io) {
                     let nextUserInQueue = getNextUserFromMicRequestsQueue();
     
                     //allow user to turn mic on
-                    socket.to(giveMicTo.id).emit('Media/webrtc/canITurnMicOn', { ...limitedMicQueue.grantFields(socket, giveMicTo), type: 'answer', answerValue: true, timeProvided: nextUserInQueue ? socket.webrtcRoom.limits.minimalTimeOfUsingSlot : null, limit: socket.webrtcRoom.limits.audio });
+                    socket.to(giveMicTo.id).emit('Media/webrtc/canITurnMicOn', { ...limitedMicQueue.grantFields(socket, giveMicTo), type: 'answer', answerValue: true, timeProvided: timeProvided(!!nextUserInQueue), limit: socket.webrtcRoom.limits.audio });
     
                     log('giveAudioSlotToNextUser if1 nextUserInQueue!=null', nextUserInQueue != null)
-                    if (nextUserInQueue) {
+                    if (nextUserInQueue && timeLimitsOn()) {
                         giveMicTo.micRequestCountdown.userWhoRequested = nextUserInQueue.participant;
                         giveMicTo.micRequestCountdown.queueItem = nextUserInQueue;
                         giveMicTo.micRequestCountdown.timer = limitedHandoffClock.schedule(function () {
@@ -1845,7 +1889,8 @@ module.exports = function (socket, io) {
                 log('giveAudioSlotToNextUser if2')
                 //if someone disabled before the time when the former user should be forced to turn his mic off, give his mic slot
                 //to the next user in queue of mic requests
-                let firstUserInQueue = limitedMicQueue.enabled(socket) ? limitedMicQueue.next(socket.webrtcRoom) : socket.webrtcRoom.micRequestsQueue[socket.webrtcRoom.micRequestsQueue.length - 1];
+                //without time limits nobody is reserved, so the slot goes to whoever has waited longest
+                let firstUserInQueue = limitedMicQueue.enabled(socket) ? limitedMicQueue.next(socket.webrtcRoom) : !timeLimitsOn() ? socket.webrtcRoom.micRequestsQueue[0] : socket.webrtcRoom.micRequestsQueue[socket.webrtcRoom.micRequestsQueue.length - 1];
     
                 if (!firstUserInQueue) return;
     
@@ -1873,6 +1918,7 @@ module.exports = function (socket, io) {
                 }
     
                 let reserveThisAudioSlotForNextUserInQueue = function (nextItemInMicQueue) {
+                    if (!timeLimitsOn()) return; //without time limits the next user waits until a holder releases a slot
                     log('giveAudioSlotToNextUser if2: reserveThisAudioSlotForNextUserInQueue')
                     let userWhoJustGotMicSlot = firstUserInQueue;
                     userWhoJustGotMicSlot.participant.micRequestCountdown.userWhoRequested = nextItemInMicQueue.participant;
@@ -1936,7 +1982,8 @@ module.exports = function (socket, io) {
                 let waitingTime = queueItem.waitingTime;
                 let timePassed = Date.now() - timeAdded;
     
-                let newWaitingTime = (waitingTime - timePassed) - timeDiff;
+                //null: unknown, nobody will be forced to give his slot (time limits are off)
+                let newWaitingTime = waitingTime == null ? null : (waitingTime - timePassed) - timeDiff;
                 if (limitedEstimates?.has(queueItem)) newWaitingTime = limitedEstimates.get(queueItem);
                 let emitMsg = {
                     fromSid: queueItem.participant.id,

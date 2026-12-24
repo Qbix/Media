@@ -71,10 +71,13 @@ class AtomicAllocator {
                     if(!d.has('video')){d.add('video');virtual.video--;}}
                 else if(!d.has('audio')){d.add('audio');virtual.audio--;if(track(p,'videoavatar')&&!d.has('video')){d.add('video');virtual.video--;}}
             };
+            // Without time limits (limits.timeLimits === false) nobody is made to give a slot away:
+            // the request waits until enough slots are free.
+            const forceHandoff=this.room.limits.timeLimits!==false;
             // Prefer an avatar donor for a combined shortage, freeing both slots.
-            if(virtual.audio+need.audio>this.limits.audio&&virtual.video+need.video>this.limits.video){const p=oldest(candidates.filter(p=>available(p,'audio')&&track(p,'videoavatar')),'audio');if(p)add(p,'audio');}
-            if(virtual.audio+need.audio>this.limits.audio){const p=oldest(candidates.filter(p=>available(p,'audio')&&!donors.get(p)?.has('audio')),'audio');if(p)add(p,'audio');}
-            if(virtual.video+need.video>this.limits.video){const p=oldest(candidates.filter(p=>available(p,'video')&&!donors.get(p)?.has('video')),'video');if(p)add(p,'video');}
+            if(forceHandoff&&virtual.audio+need.audio>this.limits.audio&&virtual.video+need.video>this.limits.video){const p=oldest(candidates.filter(p=>available(p,'audio')&&track(p,'videoavatar')),'audio');if(p)add(p,'audio');}
+            if(forceHandoff&&virtual.audio+need.audio>this.limits.audio){const p=oldest(candidates.filter(p=>available(p,'audio')&&!donors.get(p)?.has('audio')),'audio');if(p)add(p,'audio');}
+            if(forceHandoff&&virtual.video+need.video>this.limits.video){const p=oldest(candidates.filter(p=>available(p,'video')&&!donors.get(p)?.has('video')),'video');if(p)add(p,'video');}
             if(kinds.some(k=>virtual[k]+need[k]>this.limits[k]))break;
             // A later request cannot use capacity released only in a future
             // plan until the actual allocator has completed that release.
@@ -142,7 +145,7 @@ class AtomicAllocator {
         const estimates=new Map();if(lanes.length)for(const q of this.queue.values()){if(this.plans.get(q.p)?.at!=null)continue;let i=0;for(let j=1;j<lanes.length;j++)if(lanes[j]<lanes[i])i=j;estimates.set(q.p,Math.max(0,lanes[i]-now));lanes[i]+=Math.max(0,Number(room.limits.minimalTimeOfUsingSlot)||0);}
         for(const q of this.queue.values()){
             position++;const plan=this.plans.get(q.p),need=this.needed(q),requestType=q.wanted.size===2?'canITurnCameraAndMicOn':q.wanted.has('audio')?'canITurnMicOn':'canITurnCameraOn';
-            for(const k of kinds){if(!need[k])continue;const donor=plan?.leases.find(l=>l.kind===k);const estimated=plan?.at==null;const waitingTime=estimated?(estimates.get(q.p)??(Math.max(0,last-now)+Math.ceil(position/Math.max(1,this.limits[k]))*(Number(room.limits.minimalTimeOfUsingSlot)||0))):Math.max(0,plan.at-now);const item={participant:q.p,requestType,timeAdded:this.now(),waitingTime,userThatWillGiveSlot:donor?.p||null};
+            for(const k of kinds){if(!need[k])continue;const donor=plan?.leases.find(l=>l.kind===k);const estimated=plan?.at==null;const waitingTime=room.limits.timeLimits===false?null:estimated?(estimates.get(q.p)??(Math.max(0,last-now)+Math.ceil(position/Math.max(1,this.limits[k]))*(Number(room.limits.minimalTimeOfUsingSlot)||0))):Math.max(0,plan.at-now);const item={participant:q.p,requestType,timeAdded:this.now(),waitingTime,userThatWillGiveSlot:donor?.p||null};
                 (k==='audio'?room.micRequestsQueue:room.cameraRequestsQueue).push(item);if(donor){const c=donor.p[k==='audio'?'micRequestCountdown':'cameraRequestCountdown'];c.queueItem=item;c.userWhoRequested=q.p;}
                 this.broadcast(k==='audio'?'requestMic':'requestCamera',{fromSid:q.p.id,waitingTime,estimated,forceDisconnectUser:donor?.p.sid||null,togetherWithAvatarSlot:!q.wanted.has('video')&&!!need.video});
             }

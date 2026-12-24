@@ -2069,6 +2069,10 @@
                                         screen.cameraRequestTimer = null;
                                     }
     
+                                    if (e.waitingTime == null) { //unknown wait: show the icon only
+                                        if (screen.cameraRequestTimerEl) screen.cameraRequestTimerEl.style.display = '';
+                                        return;
+                                    }
                                     if (screen.cameraRequestTimerEl) screen.cameraRequestTimerEl.style.display = 'block'
                                     let sec = Math.round(e.waitingTime / 1000);
                                     screen.cameraRequestTimer = setInterval(() => {
@@ -2111,6 +2115,10 @@
                                         screen.micRequestTimer = null;
                                     }
     
+                                    if (e.waitingTime == null) { //unknown wait: show the icon only
+                                        if (screen.micRequestTimerEl) screen.micRequestTimerEl.style.display = '';
+                                        return;
+                                    }
                                     if (screen.micRequestTimerEl) screen.micRequestTimerEl.style.display = 'block'
                                     let sec = Math.round(e.waitingTime / 1000);
                                     screen.micRequestTimer = setInterval(() => {
@@ -2238,8 +2246,14 @@
                         }
 
 
+                        //waitingTime is null when the room has no time limits: nobody will be forced to give a slot, so the wait is unknown.
+                        //Indicators are shown without countdowns and removed when the user gets the slot (someonesCameraEnabled).
+                        var waitIsKnown = e.waitingTime != null;
+
                         //if I'm the use who should give my camera slot to another user, set countdown timer in red circle near my camera icon
-                        if (e.forceDisconnectUser != null && e.forceDisconnectUser == tool.webrtcSignalingLib.localParticipant().sid) {
+                        if (!waitIsKnown) {
+                            //no countdowns
+                        } else if (e.forceDisconnectUser != null && e.forceDisconnectUser == tool.webrtcSignalingLib.localParticipant().sid) {
                             tool.limits.timersManager.timerNearCameraIcon.showRedCountdown(e);
                         } else if (e.fromSid == tool.webrtcSignalingLib.localParticipant().sid.replace('/webrtc#', '')) {
                             //if I'm a user who made request for camera slot, show countdown timer in green circle near my camera icon
@@ -2247,14 +2261,14 @@
                         }
 
                         //show countdown near users icon (participants window)
-                        tool.limits.timersManager.generalTimerNearParticipantsIscon.showGeneralCountDown(e);
+                        if (waitIsKnown) tool.limits.timersManager.generalTimerNearParticipantsIscon.showGeneralCountDown(e);
                         
                         //show indicator in participant's screen
                         if (e.participant && e.participant.screens.length != 0) {
                             tool.limits.timersManager.participantsScreen.showTimerForVideoSlotRequest(e);
                         }
 
-                        tool.limits.addCameraRequestToQueue(e);
+                        if (waitIsKnown) tool.limits.addCameraRequestToQueue(e);
                     },
                     onMicRequestedHandler: function (e) {
                         if(tool.participantsListTool) {
@@ -2262,8 +2276,13 @@
                             tool.participantsListTool.showMediaRequestIndicator(e, 'mic');
                         }
 
+                        //waitingTime is null when the room has no time limits (see onCameraRequestedHandler)
+                        var waitIsKnown = e.waitingTime != null;
+
                         //set timeout near mic icon
-                        if (e.forceDisconnectUser != null && e.forceDisconnectUser == tool.webrtcSignalingLib.localParticipant().sid) {
+                        if (!waitIsKnown) {
+                            //no countdowns
+                        } else if (e.forceDisconnectUser != null && e.forceDisconnectUser == tool.webrtcSignalingLib.localParticipant().sid) {
                             //if I am the user who will be forced to turn mic off, show red timer
                             tool.limits.timersManager.timerNearMicIcon.showRedCountdown(e);
                         } else if (e.fromSid == tool.webrtcSignalingLib.localParticipant().sid.replace('/webrtc#', '')) {
@@ -2275,14 +2294,14 @@
                         }
                        
                         //show countdown near users icon (participants window)
-                        tool.limits.timersManager.generalTimerNearParticipantsIscon.showGeneralCountDown(e);
+                        if (waitIsKnown) tool.limits.timersManager.generalTimerNearParticipantsIscon.showGeneralCountDown(e);
 
                         //show indicator in participant's screen
                         if (e.participant && e.participant.screens.length != 0) {
                             tool.limits.timersManager.participantsScreen.showTimerForAudioSlotRequest(e);
                         }
 
-                        tool.limits.addMicRequesttoQueue(e);
+                        if (waitIsKnown) tool.limits.addMicRequesttoQueue(e);
                     }
                 }
                 //tool.mediaRequestsCountdown = null;

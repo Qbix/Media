@@ -23,7 +23,10 @@ class LimitedScreens {
         const now=this.now(),old=this.plans,plans=new Map(),used=new Set();
         for(const [p,q] of this.queue){if(this.grants.size>=this.limit)break;this.queue.delete(p);const g={...q,generation:randomUUID(),created:now};this.grants.set(p,g);this.status(p,g,'granted',{generation:g.generation});}
         const min=Math.max(0,Number(this.room.limits.minimalTimeOfUsingSlot)||0),grace=Math.max(0,Number(this.room.limits.timeBeforeForceUserToDisconnect)||0);
-        for(const [p,q] of this.queue){const candidates=[...this.grants].filter(([donor])=>!used.has(donor));if(!candidates.length)break;
+        // Without time limits (limits.timeLimits === false) nobody is made to stop sharing: queued
+        // shares wait until a slot is free, and no handoff is planned or estimated.
+        const forceHandoff=this.room.limits.timeLimits!==false;
+        for(const [p,q] of this.queue){if(!forceHandoff)break;const candidates=[...this.grants].filter(([donor])=>!used.has(donor));if(!candidates.length)break;
             const prior=old.get(p);const keep=candidates.find(([d,g])=>prior?.donor===d&&prior.generation===g.generation);
             const [donor,g]=keep||candidates.sort((a,b)=>a[1].created-b[1].created)[0];used.add(donor);
             const previous=keep?prior:[...old.values()].find(x=>x.donor===donor&&x.generation===g.generation&&!this.queue.has(x.incoming));

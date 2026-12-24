@@ -133,8 +133,15 @@ module.exports = function(socket, io, expressApp) {
             }
 
             const limitedRooms = Q.Config.get(['Media','webrtc','limitedTestRooms'], []);
-            const limited = Array.isArray(limitedRooms) && limitedRooms.includes(socketRoom);
             const limits = stream.getAttribute('limits', null);
+            // Limited mode is turned on per room in the room's limits settings (limits.limitedMode),
+            // or for listed rooms in the Media/webrtc/limitedTestRooms config.
+            const limitedWanted = (Array.isArray(limitedRooms) && limitedRooms.includes(socketRoom))
+                || (limits != null && limits.active === true && limits.limitedMode === true);
+            // A room keeps the topology it started with until everyone has left it,
+            // so a change of the setting applies the next time the room starts.
+            const activeMode = admission.mode(socketRoom);
+            const limited = activeMode ? activeMode === 'limited' : limitedWanted;
             if (limited && (!limits?.active || identity.limitedProtocol !== 5 || !['auto','limited'].includes(identity.topology))) return rejectTopology('Limited test room requires active limits and compatible client');
             topology = limited ? 'limited' : 'mesh';
             socket.limitedAtomic = limited;
