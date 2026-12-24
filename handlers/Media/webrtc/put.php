@@ -8,79 +8,18 @@ function Media_webrtc_put($params = array()) {
     $streamName = Q::ifset($params, 'streamName', null);
     $participantSid = Q::ifset($params, 'participantSid', null);
 
-    if(Q_Request::slotName('updateLog')) {
-        $publisherId = Q::ifset($params, 'publisherId', null);
-        $roomId = Q::ifset($params, 'roomId', null);
-        $participant = Q::ifset($params, 'participant', null);
-        $toSave = Q::ifset($params, 'log', null);
-
-        if($toSave == null) {
-            Q_Response::setSlot("updateLog", null);
-            return;
+    if(Q_Request::slotName('diagnostics')) {
+        //diagnostics records (device performance, WebRTC stats, errors) sent by Q.Media.Diagnostics client
+        $stream = Media_Diagnostics::roomStream($publisherId, $streamName);
+        if (!Media_Diagnostics::canWrite($stream)) {
+            throw new Users_Exception_NotAuthorized();
         }
-
-        $logsDirectory = str_replace('/', DS, Q_Config::get('Q', 'logs', 'directory', 'Q/logs'));
-        $logsPath = (defined('APP_FILES_DIR') ? APP_FILES_DIR : Q_FILES_DIR).DS.$logsDirectory.DS.'webrtc';
-
-        $streamName = "Media/webrtc/$roomId";
-        $stream = Streams_Stream::fetch($publisherId, $publisherId, $streamName);
-        $startTime = date('YmdHis', round($stream->getAttribute('startTime') / 1000));
-
-        $folderName = $roomId . '_' . $startTime;
-
-        $path = $logsPath . DS . $folderName;
-        $participantInfo = preg_split('/\t/', $participant);
-        $filename = $participantInfo[0] . '_' . $participantInfo[1] . '.log';
-        $mask = umask(0000);
-
-        if (!file_exists($path)) {
-            if (!@mkdir($path, 0777, true)) {
-                throw new Q_Exception_FilePermissions(array('action' => 'create', 'filename' => $path, 'recommendation' => ' Please set the app files directory to be writable.'));
-            }
-        }
-
-        $toSave = file_exists($path.DS.$filename) && filesize($path.DS.$filename)
-			? ',' . PHP_EOL . trim($toSave,"[]")
-			: trim($toSave,"[]");
-        $result = file_put_contents($path.DS.$filename, $toSave, FILE_APPEND);
-
-
-        try {
-            removeOldLogs($logsPath);
-        } catch (Exception $e) {
-
-        }
-
-        umask($mask);
-
-		Q_Response::setSlot("updateLog", $toSave);
-	}
-}
-
-function deleteDir($dir) {
-    $it = new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS);
-    $files = new RecursiveIteratorIterator($it,
-        RecursiveIteratorIterator::CHILD_FIRST);
-    foreach($files as $file) {
-        if ($file->isDir()){
-            rmdir($file->getRealPath());
-        } else {
-            unlink($file->getRealPath());
-        }
-    }
-    rmdir($dir);
-}
-//remove logs that are older than 7 days
-function removeOldLogs($logsPath) {
-    $dirs = array_filter(glob($logsPath . '/*'), 'is_dir');
-    foreach ($dirs as $dir) {
-        $dirInfo = pathinfo($dir);
-        $logsDate = explode('_', $dirInfo['basename'])[1];
-        $timestump = strtotime($logsDate);
-        $path = $dirInfo['dirname'] . DS . $dirInfo['basename'] ;
-
-        if(time() - $timestump > 604800) {
-            deleteDir($path);
-        }
+        $result = Media_Diagnostics::append(
+            $stream,
+            Q::ifset($params, 'kind', 'webrtc'),
+            Q::ifset($params, 'connectionId', null),
+            Q::ifset($params, 'data', '{}')
+        );
+        Q_Response::setSlot("diagnostics", $result);
     }
 }

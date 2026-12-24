@@ -276,6 +276,16 @@
             "cameraNotAllowed": "The host has restricted the use of the camera in this room",
             "screenShareNotAllowed": "The host has restricted the use of the screen sharing in this room"
         },
+        "diagnostics": {
+            "networkFair": "Unstable connection",
+            "networkPoor": "Poor connection",
+            "deviceFair": "Device is under load",
+            "devicePoor": "Device is overloaded",
+            "noticeDevice": "Your device is overloaded, so the call quality may suffer. Consider closing unused browser tabs and apps.",
+            "noticeNetwork": "Your connection is unstable, so others may see and hear you with delays.",
+            "dashboardTitle": "Call diagnostics",
+            "settingsTab": "Diagnostics"
+        },
         "settingsPopup": {
             "dialogTitle": "Video Settings",
             "webCamera": "Web Camera",

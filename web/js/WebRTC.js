@@ -155,6 +155,8 @@
         var _waitingRoomStream;
 
         var _roomStartTime = null;
+        var _diagnostics = null; //Q.Media.Diagnostics.Session of current call
+        var _diagnosticsOptions = null; //from Media/webrtc POST response (Media_Diagnostics::clientOptions)
         var _controls = null;
         var _controlsTool = null;
         var _roomsMedia = null;
@@ -206,483 +208,31 @@
             if(!navigator) navigator = {};
         }
 
+        /**
+         * Debug logging. Errors, device performance and WebRTC stats are collected by Q.Media.Diagnostics session
+         * (see startDiagnostics), which replaced the old debug widget; debug logs go to that session too
+         * when Media/webrtc/debug config is on.
+         */
         var appDebug = (function () {
-            var _infoLog = [];
-
-            _infoLog.push({type: 'info', log:_localInfo});
-
-            var stderror = console.error.bind(console);
-
-            console.error = function (txt) {
-
-                try {
-                    console.trace();
-
-                    var i, argument;
-                    var argumentsString = '';
-                    for (i = 1; argument = arguments[i]; i++){
-                        if (typeof argument == 'object') {
-                            argumentsString = argumentsString + ', OBJECT';
-                        } else {
-                            argumentsString = argumentsString + ', ' + argument;
-                        }
-                    }
-
-                    var today = new Date();
-                    var dd = today.getDate();
-                    var mm = today.getMonth() + 1;
-                    var ua = navigator.userAgent;
-                    var yyyy = today.getFullYear();
-                    if (dd < 10) {
-                        dd = '0' + dd;
-                    }
-                    if (mm < 10) {
-                        mm = '0' + mm;
-                    }
-                    var today = dd + '/' + mm + '/' + yyyy + ' ' + today.getHours() + ':' + today.getMinutes() + ':' + today.getSeconds();
-
-                    var errorMessage = "\n\n" + today + " Error: " + txt + ', ' +  argumentsString + "\nurl: " + location.origin + "\nline: ";
-
-                    if(typeof err != 'undefined' && typeof err.lineNumber != 'undefined') {
-                        errorMessage = errorMessage + err.lineNumber + "\n " + ua+ "\n";
-                    } else if(typeof err != 'undefined' && typeof err.stack != 'undefined')
-                        errorMessage = errorMessage + err.stack + "\n " + ua+ "\n";
-                    else errorMessage = errorMessage + "\n " + ua + "\n";
-
-                    stderror.apply(console, arguments);
-                    logError(errorMessage);
-
-                } catch (e) {
-                    stderror.apply(e.name + ' ' + e.message);
-                    logError(e.name + ' ' + e.message);
-                }
-            }
-
-            window.onerror = function(msg, url, line, col, error) {
-                var extra = !col ? '' : '\ncolumn: ' + col;
-                extra += !error ? '' : '\nerror: ' + error;
-
-                var today = new Date();
-                var dd = today.getDate();
-                var mm = today.getMonth() + 1;
-
-                var yyyy = today.getFullYear();
-                if (dd < 10) {
-                    dd = '0' + dd;
-                }
-                if (mm < 10) {
-                    mm = '0' + mm;
-                }
-                var today = dd + '/' + mm + '/' + yyyy + ' ' + today.getHours() + ':' + today.getMinutes() + ':' + today.getSeconds();
-
-                var errMessage = "\n\n" + today + " Error: " + msg + "\nurl: " + url + "\nline: " + line + extra + "\nline: " + ua;
-
-                logError(errMessage);
-            }
-
-            var url = new URL(location.href);
-            var debug = url.searchParams.get("debug");
-
-            var debugWidget = (function () {
-                var _debugWidget;
-                var _debugSideBar;
-                var _debugOutput;
-                var _debugWidgetLouncher;
-
-                function createDebugOutput() {
-                    _debugWidget = document.createElement('DIV');
-                    _debugWidget.className = 'Media_webrtc_debug_container';
-                    _debugSideBar = document.createElement('DIV');
-                    _debugSideBar.className = 'Media_webrtc_debug_sidebar';
-                    _debugOutput = document.createElement('DIV');
-                    _debugOutput.className = 'Media_webrtc_debug_output';
-                    var closeDebugWidget= document.createElement('DIV');
-                    closeDebugWidget.className = 'Media_webrtc_debug_close';
-                    closeDebugWidget.addEventListener('click', closeDebug)
-                    _debugWidget.appendChild(_debugSideBar);
-                    _debugWidget.appendChild(_debugOutput);
-                    _debugWidget.appendChild(closeDebugWidget);
-                    document.body.appendChild(_debugWidget);
-
-                    _debugWidgetLouncher = document.createElement('DIV');
-                    _debugWidgetLouncher.className = "Media_webrtc_debug_louncher active";
-                    _debugWidgetLouncher.innerHTML = "Open Debugger";
-                    _debugWidgetLouncher.addEventListener('click', openDebugWidget)
-                    document.body.appendChild(_debugWidgetLouncher);
-                }
-
-                function closeDebug() {
-                    if( _debugWidget.classList.contains('active')) _debugWidget.classList.remove('active');
-                    if( !_debugWidgetLouncher.classList.contains('active')) _debugWidgetLouncher.classList.add('active');
-                }
-
-                function openDebugWidget() {
-                    if(!_debugWidget.classList.contains('active')) _debugWidget.classList.add('active');
-                    if(_debugWidgetLouncher.classList.contains('active')) _debugWidgetLouncher.classList.remove('active');
-                    updateRoomsList();
-                }
-
-                function updateRoomsList() {
-                    loadRoomsList(function (roomList) {
-                        _debugSideBar.innerHTML = '';
-                        var roomListEl = document.createElement('UL');
-                        roomListEl.className = 'Media_webrtc_debug_room_list';
-                        var i, room;
-                        for(i = 0; room = roomList[i]; i++) {
-                            var roomItem = document.createElement('LI');
-                            roomItem.innerHTML = room.roomName + ', ' + room.date;
-                            roomItem.dataset.startTimeDate = room.startTimeDate;
-                            roomItem.dataset.roomName = room.roomName;
-                            roomItem.addEventListener('click', updateParticipantsList)
-                            if(room.startTimeTs == _roomStream.getAttribute('startTime') && room.roomName == _options.roomId) {
-                                roomItem.classList.add('Media_webrtc_debug_active_room');
-                            }
-                            roomListEl.appendChild(roomItem);
-                        }
-                        _debugSideBar.appendChild(roomListEl);
-                    });
-                }
-
-                function timestampToDate(unix_timestamp) {
-// Create a new JavaScript Date object based on the timestamp
-// multiplied by 1000 so that the argument is in milliseconds, not seconds.
-                    var date = new Date(unix_timestamp * 1000);
-// Hours part from the timestamp
-                    var hours = date.getHours();
-// Minutes part from the timestamp
-                    var minutes = "0" + date.getMinutes();
-// Seconds part from the timestamp
-                    var seconds = "0" + date.getSeconds();
-
-// Will display time in 10:30:23 format
-                    var formattedTime = hours + ':' + minutes.substring(minutes.length-2) + ':' + seconds.substring(seconds.length-2);
-
-                    return formattedTime;
-                }
-
-                function updateParticipantsList(e) {
-                    var roomItem = e.target;
-                    var roomName = roomItem.dataset.roomName;
-                    var startTimeDate = roomItem.dataset.startTimeDate;
-                    var existingList = roomItem.querySelector('UL')
-                    var participantsListEl = existingList != null ? existingList : document.createElement('UL');
-                    var localParticipant = webrtcSignalingLib.localParticipant();
-
-                    participantsListEl.className = 'Media_webrtc_debug_participant_list';
-                    loadParticipantList(roomName, startTimeDate, function (participantsList) {
-                        participantsListEl.innerHTML = '';
-
-                        var i, participant;
-                        for(i = 0; participant = participantsList[i]; i++) {
-                            var participantItem = document.createElement('LI');
-                            participantItem.innerHTML = participant.username + ' (' + participant.connectedDateTime + ')';
-                            if(participant.userId + '\t' + participant.connectedTime == localParticipant.identity) {
-                                participantItem.innerHTML += ' (me)';
-                            }
-                            participantItem.dataset.roomName = roomName;
-                            participantItem.dataset.callStartedDate = startTimeDate;
-                            participantItem.dataset.userId = participant.userId;
-                            participantItem.dataset.connectedTime = participant.connectedTime;
-                            participantItem.addEventListener('click', updateOutputLog)
-                            if(checkIfUserOnline(participant.userId, participant.connectedTime)){
-                                participantItem.classList.add('Media_webrtc_debug_active_participant');
-                            }
-
-                            participantsListEl.appendChild(participantItem);
-                        }
-                        if(!roomItem.contains(participantsListEl)) roomItem.appendChild(participantsListEl);
-                    });
-                }
-
-                function checkIfUserOnline(userId, connectionTime) {
-                    var participants = webrtcSignalingLib.roomParticipants();
-                    for (var i in participants) {
-                        if(participants[i].identity == userId + '\t' + connectionTime) return true;
-                    }
-                    return false;
-                }
-
-                function updateOutputLog(e) {
-                    e.stopPropagation();
-                    var participantItem = e.target;
-                    var roomName = participantItem.dataset.roomName;
-                    var callStartedDate = participantItem.dataset.callStartedDate;
-                    var userId = participantItem.dataset.userId;
-                    var connectedTime = participantItem.dataset.connectedTime;
-
-                    getLogByUser(roomName, callStartedDate, userId, connectedTime, function (logs) {
-                        printLog(logs);
-                    });
-                }
-
-                function printLog(logs) {
-                    function flattenObject(source, depth) {
-                        if(depth == null) depth = 0;
-                        var target = {};
-                        var keys = Object.keys(source);
-                        if(keys.length == 0) {
-                            keys = [];
-                            for(var p in source) {
-                                keys.push(p);
-                                if(p == 10) break;
-                            }
-                        }
-                        keys.forEach(k => {
-                            if (source[k] !== null && (typeof source[k] === 'object' || typeof source[k] === 'function' || Array.isArray(source[k]))) {
-                                let constName = source[k].constructor.name;
-                                if(constName == 'HTMLDivElement') {
-                                    target[k] = source[k].outerHTML;
-                                } else if(constName == 'Text') {
-                                    target[k] = source[k].innerText;
-                                } else if(constName == 'DOMRect') {
-                                    target[k] = flattenObject(source[k]);
-                                } else {
-                                    target[k] = (depth <= 2) ? flattenObject(source[k], depth + 1) : source[k].constructor.name;
-                                }
-                            } else {
-                                target[k] = source[k];
-                            }
-
-                        });
-                        return target;
-                    }
-
-                    _debugOutput.innerHTML = '';
-                    var i, log;
-                    for(i = 0; log = logs[i]; i++) {
-                        var logItem = document.createElement('DIV');
-                        logItem.className = 'Media_webrtc_debug_log_item';
-                        if(log.type == 'error') {
-                            logItem.classList.add('Media_webrtc_debug_log_error');
-                        }
-                        var logItemType = document.createElement('DIV');
-                        logItemType.className = 'Media_webrtc_debug_log_type';
-                        logItemType.innerHTML = log.type;
-                        var logContent = document.createElement('DIV');
-                        logContent.className = 'Media_webrtc_debug_log_contet';
-
-                        if(log.log.constructor === Array) {
-                            var logResultArr = [];
-                            let logArray = log.log;
-                            for (var k in logArray) {
-                                if (logArray[k] !== null && (typeof logArray[k] === 'object' || typeof logArray[k] === 'function' || Array.isArray(logArray[k]))) {
-                                    logResultArr.push(JSON.stringify(logArray[k]));
-                                } else {
-                                    logResultArr.push(logArray[k]);
-                                }
-                            }
-
-                            logContent.innerText = logResultArr.join(', ');
-                        } else {
-                            logContent.innerHTML = JSON.stringify(log.log);
-
-                        }
-
-                        logItem.appendChild(logItemType);
-                        logItem.appendChild(logContent);
-                        _debugOutput.appendChild(logItem);
-                    }
-
-                }
-
-                function loadRoomsList(callback) {
-                    Q.req("Media/webrtc", ["logRoomList"], function (err, response) {
-                        var msg = Q.firstErrorMessage(err, response && response.errors);
-
-                        if (msg) {
-                            return Q.alert(msg);
-                        }
-
-                        callback(response.slots.logRoomList);
-                    }, {
-                        method: 'get',
-                        fields: {}
-                    });
-                }
-
-                function loadParticipantList(roomId, startTimeDate, callback) {
-                    Q.req("Media/webrtc", ["logParticipantList"], function (err, response) {
-                        var msg = Q.firstErrorMessage(err, response && response.errors);
-
-                        if (msg) {
-                            return Q.alert(msg);
-                        }
-
-                        callback(response.slots.logParticipantList);
-                    }, {
-                        method: 'get',
-                        fields: {
-                            roomId: roomId,
-                            startTimeDate: startTimeDate
-                        }
-                    });
-                }
-
-                function getLogByUser(roomId, callStartedDate, userId, startTime, callback) {
-                    var userIdAndStartTime;
-                    if(typeof userId == 'undefined' && typeof startTime == 'undefined') {
-                        userIdAndStartTime = Q.Users.loggedInUser.id + '\t' + _roomStartTime;
-                    } else {
-                        userIdAndStartTime = userId + '\t' + startTime;
-                    }
-
-                    if(typeof roomId == 'undefined') {
-                        roomId = _options.roomId;
-                    }
-
-                    if(_options.roomId == null && _options.roomPublisherId == null && _options.relate && _options.relate.publisherId == null && _options.relate.streamName == null) return;
-                    Q.req("Media/webrtc", ["log"], function (err, response) {
-                        var msg = Q.firstErrorMessage(err, response && response.errors);
-
-                        if (msg) {
-                            return Q.alert(msg);
-                        }
-
-                        callback(JSON.parse(response.slots.log));
-                    }, {
-                        method: 'get',
-                        fields: {
-                            roomId: roomId,
-                            publisherId: _options.roomPublisherId,
-                            startTime: callStartedDate,
-                            participant: userIdAndStartTime
-                        }
-                    });
-                }
-
-                return {
-                    createDebugOutput:createDebugOutput,
-                    openDebugWidget:openDebugWidget,
-                    loadParticipantList:loadParticipantList
-                }
-            }())
-
-            if(debug) {
-                debugWidget.createDebugOutput();
-            }
-
-            function flattenArray(mArr) {
-                return [].concat.apply([], mArr);
-            }
-
-            function flattenObject(source) {
-                var target = {};
-                var keys = Object.keys(source);
-                if(keys.length == 0) {
-                    keys = [];
-                    for(var p in source) {
-                        keys.push(p);
-                        if(p == 10) break;
-                    }
-                }
-                keys.forEach(k => {
-                    if (source[k] !== null && (typeof source[k] === 'object' || typeof source[k] === 'function' || Array.isArray(source[k]))) {
-                        let constName = source[k].constructor.name;
-                        if(constName == 'HTMLDivElement') {
-                            target[k] = 'HTMLDivElement';
-                        } else if(constName == 'Text') {
-                            target[k] = source[k].innerText;
-                        } else if(constName == 'DOMRect') {
-                            target[k] = flattenObject(source[k]);
-                        } else {
-                            target[k] = source[k].constructor.name;
-                        }
-                    } else {
-                        target[k] = source[k];
-                    }
-
-                });
-                return target;
-            }
-
-
             function logInfo(args, fileName) {
-                try {
-                    var i, argument;
-                    var consoleArr = [];
-
-                    for (i = 0; argument = args[i]; i++){
-
-                        if (typeof argument == 'string') {
-                            consoleArr.push(argument);
-                        } else if (typeof argument == 'object') {
-                            consoleArr.push( flattenObject(argument));
-                        } else if (typeof argument == 'array') {
-                            consoleArr.push(flattenArray(argument));
-                        } else {
-                            consoleArr.push(argument);
-                        }
-                    }
-
-                    var logObj = {
-                        'type': fileName,
-                        'log':consoleArr
-                    };
-                    _infoLog.push(logObj);
-
-                } catch (e) {
-                    var logObj = {
-                        'type': fileName,
-                        'log':args
-                    };
-                    _infoLog.push(logObj);
-                }
+                if (_diagnostics) _diagnostics.log(fileName || 'WebRTC.js', args);
             }
 
             function logError(errMessage) {
-                var logObj = {
-                    'type': "error",
-                    'log':errMessage
-                };
-                _infoLog.push(logObj);
-            }
-
-            function getInfoLog() {
-                return _infoLog;
-            }
-
-            function sendReportToServer() {
-                if(_roomStream == null || _infoLog.length == 0 || _options.roomId == null || _options.roomPublisherId == null || !Q.Users.loggedInUser) return;
-                var roomId = (_roomStream.fields.name).replace('Media/webrtc/', '');
-                Q.req("Media/webrtc", ["updateLog"], function (err, response) {
-                    var msg = Q.firstErrorMessage(err, response && response.errors);
-
-                    if (msg) {
-                        return Q.alert(msg);
-                    }
-
-                }, {
-                    method: 'put',
-                    fields: {
-                        log: JSON.stringify(_infoLog.splice(0, _infoLog.length)),
-                        roomId: roomId,
-                        publisherId: _roomStream.fields.publisherId,
-                        participant: Q.Users.loggedInUser.id + '\t' + _roomStartTime
-                    }
-                });
+                if (Q.Media.Diagnostics) Q.Media.Diagnostics.reportError({lvl: 'console', msg: errMessage});
             }
 
             function createLogMethod(fileName) {
-                var url = new URL(location.href);
-                var consoleDebug = url.searchParams.get("console");
                 return function () {
                     if (window.debugWebRTC !== true) return;
-                    var args = arguments
-                    args = Array.prototype.slice.call(args);
+                    var args = Array.prototype.slice.call(arguments);
                     var params = [];
-
-                    //if (consoleDebug) {
-                        if (window.performance) {
-                            var now = (window.performance.now() / 1000).toFixed(3);
-                            params.push(now + ": " + fileName + ': ' + args.splice(0, 1));
-                            params = params.concat(args);
-                            console.log.apply(console, params);
-                        } else {
-                            params = params.concat(args);
-                            console.log.apply(console, params);
-                        }
-                    //}
-
+                    if (window.performance) {
+                        var now = (window.performance.now() / 1000).toFixed(3);
+                        params.push(now + ": " + fileName + ': ' + args.splice(0, 1));
+                    }
+                    params = params.concat(args);
+                    console.log.apply(console, params);
                     logInfo(params, fileName);
                 }
             }
@@ -690,10 +240,7 @@
             return {
                 logInfo: logInfo,
                 logError: logError,
-                getInfoLog: getInfoLog,
-                sendReportToServer: sendReportToServer,
                 createLogMethod: createLogMethod,
-                debugWidget: function() {return debugWidget;},
                 isiOSwebView: function() {return _isiOSWebView;}
             }
         }());
@@ -1534,6 +1081,7 @@
                         if(options.useCanvasForVideo) {
                             thisInstance.videoScreen.videoCon.appendChild(thisInstance.videoTrack.videoCanvasEl);
                         }
+                        if(thisInstance.videoScreen.qualityEl) thisInstance.videoScreen.videoCon.appendChild(thisInstance.videoScreen.qualityEl);
                     }
 
                     function appendAvatarElement() {
@@ -1547,6 +1095,7 @@
                         
                         avatarContainer.appendChild(thisInstance.videoScreen.avatarWrapper);
                         thisInstance.videoScreen.videoCon.appendChild(avatarContainer);
+                        if(thisInstance.videoScreen.qualityEl) thisInstance.videoScreen.videoCon.appendChild(thisInstance.videoScreen.qualityEl);
                     }
 
                     /* let switchToVideo;
@@ -2018,6 +1567,14 @@
                 });
 
                 videoScreenEl.appendChild(chatParticipantVideoCon);
+
+                //connection/device quality icon (see renderQualityIndicator); re-appended when videoCon is refilled
+                screen.videoScreen.qualityEl = document.createElement('DIV');
+                screen.videoScreen.qualityEl.className = 'Media_webrtc_quality-indicator Media_webrtc_quality-hidden';
+                chatParticipantVideoCon.appendChild(screen.videoScreen.qualityEl);
+                if (screen.participant.diagnosticsQuality) {
+                    fillQualityIndicator(screen.videoScreen.qualityEl, screen.participant.diagnosticsQuality, true);
+                }
 
                 chatParticipantVideoCon.addEventListener('click', function (e) {
                     e.preventDefault();
@@ -6773,6 +6330,129 @@
          * Bind events that are triggered by WebRTC library (app.js)
          * @method bindConferenceEvents
          */
+        var _qualityIcons = {
+            network: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="15" width="4" height="6" rx="1"/><rect x="10" y="10" width="4" height="11" rx="1" class="Media_webrtc_quality-bar2"/><rect x="17" y="4" width="4" height="17" rx="1" class="Media_webrtc_quality-bar3"/></svg>',
+            device: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
+        };
+
+        function qualityText(key, fallback) {
+            return Q.getObject('webrtc.diagnostics.' + key, text) || fallback;
+        }
+
+        /**
+         * Fill quality indicator element. Shown only when device or network is not "good".
+         * @method fillQualityIndicator
+         * @param {HTMLElement} el
+         * @param {Object} quality {device, network, reasons}
+         * @param {Boolean} [force] render even if quality didn't change
+         */
+        function fillQualityIndicator(el, quality, force) {
+            var key = quality.device + '|' + quality.network;
+            if (!force && el.dataset.quality === key) return;
+            el.dataset.quality = key;
+            el.innerHTML = '';
+            var labels = {
+                networkfair: qualityText('networkFair', 'Unstable connection'),
+                networkpoor: qualityText('networkPoor', 'Poor connection'),
+                devicefair: qualityText('deviceFair', 'Device is under load'),
+                devicepoor: qualityText('devicePoor', 'Device is overloaded')
+            };
+            var shown = 0;
+            ['network', 'device'].forEach(function (aspect) {
+                var level = quality[aspect];
+                if (level !== 'fair' && level !== 'poor') return;
+                var icon = document.createElement('SPAN');
+                icon.className = 'Media_webrtc_quality-icon Media_webrtc_quality-' + aspect + ' Media_webrtc_quality-' + level;
+                icon.innerHTML = _qualityIcons[aspect];
+                icon.title = labels[aspect + level];
+                icon.setAttribute('role', 'img');
+                icon.setAttribute('aria-label', labels[aspect + level]);
+                el.appendChild(icon);
+                shown++;
+            });
+            el.classList.toggle('Media_webrtc_quality-hidden', shown === 0);
+        }
+
+        /**
+         * Show quality of participant on all his screens
+         * @method renderQualityIndicator
+         * @param {Object} participant
+         * @param {Object} quality {device, network, reasons}
+         */
+        function renderQualityIndicator(participant, quality) {
+            if (!participant) return;
+            participant.diagnosticsQuality = { device: quality.device, network: quality.network, reasons: quality.reasons || [] };
+            var screens = participant.screens || [];
+            for (var i in screens) {
+                if (screens[i].videoScreen && screens[i].videoScreen.qualityEl) {
+                    fillQualityIndicator(screens[i].videoScreen.qualityEl, participant.diagnosticsQuality);
+                }
+            }
+        }
+
+        /**
+         * Start collecting diagnostics of current call (device performance, WebRTC stats, errors) and sending them to
+         * server (see Q.Media.Diagnostics, dashboard: Media/webrtc/diagnostics tool). Restarts it if it's running.
+         * @method startDiagnostics
+         */
+        function startDiagnostics() {
+            stopDiagnostics();
+            if (!Q.Media.Diagnostics || !_roomStream || !webrtcSignalingLib) return;
+            var o = _diagnosticsOptions || {};
+            if (o.enabled === false) return;
+
+            var localInfo = webrtcSignalingLib.getLocalInfo ? webrtcSignalingLib.getLocalInfo() : {};
+            var videoCodecs = [];
+            try {
+                if (window.RTCRtpSender && RTCRtpSender.getCapabilities) {
+                    RTCRtpSender.getCapabilities('video').codecs.forEach(function (c) {
+                        if (videoCodecs.indexOf(c.mimeType) === -1 && !/rtx|red|ulpfec|flexfec/i.test(c.mimeType)) videoCodecs.push(c.mimeType);
+                    });
+                }
+            } catch (e) {}
+
+            var session = _diagnostics = new Q.Media.Diagnostics.Session({
+                kind: 'webrtc',
+                publisherId: _roomStream.fields.publisherId,
+                streamName: _roomStream.fields.name,
+                connectionId: String(_roomStartTime),
+                sampleInterval: o.sampleInterval || 5000,
+                uploadInterval: o.uploadInterval || 15000,
+                captureLogs: o.captureLogs === true || window.debugWebRTC === true,
+                info: {
+                    roomStartTime: _roomStream.getAttribute('startTime'),
+                    isiOSWebView: !!_isiOSWebView,
+                    videoCodecs: videoCodecs,
+                    webrtc: {
+                        usesUnifiedPlan: localInfo.usesUnifiedPlan,
+                        supportedVideoMimeTypes: localInfo.supportedVideoMimeTypes,
+                        mp4MuxerSupport: localInfo.mp4MuxerSupport
+                    }
+                }
+            });
+            var probe = session.webrtcProbe = Q.Media.Diagnostics.probes.webrtc(webrtcSignalingLib);
+            session.addProbe(probe);
+
+            session.on('health', function (health) {
+                renderQualityIndicator(webrtcSignalingLib.localParticipant(), health);
+            });
+            session.on('peerQuality', function (e) {
+                renderQualityIndicator(e.participant, e);
+            });
+            session.on('notice', function (e) {
+                notice.show(e.aspect === 'device'
+                    ? qualityText('noticeDevice', 'Your device is overloaded, so the call quality may suffer. Consider closing unused browser tabs and apps.')
+                    : qualityText('noticeNetwork', 'Your connection is unstable, so others may see and hear you with delays.'));
+            });
+            session.start();
+        }
+
+        function stopDiagnostics() {
+            if (!_diagnostics) return;
+            _diagnostics.stop();
+            _diagnostics = null;
+        }
+
         function bindConferenceEvents(webrtcSignalingLib) {
             //stop() closes AudioContext of voice meter, so it can't be reused (replaceSource fails) when participant
             //reconnects with the same participant object. Remove stopped meters so newTrackAdded creates new ones
@@ -7285,6 +6965,7 @@
                     _debugTimer.loadEnd = performance.now();
 
                     Q.handle(_options.onWebRTCRoomCreated);
+                    startDiagnostics();
                     if(window.opener) {
                         window.opener.postMessage('webrtcstarted', '*');
                     }
@@ -7561,6 +7242,8 @@
             function loadScripts() {
                 return new Promise(function (resolve, reject) {
                     Q.addScript([
+                        '{{Media}}/js/diagnostics/Diagnostics.js',
+                        '{{Media}}/js/diagnostics/webrtcProbe.js',
                         '{{Media}}/js/tools/webrtc/IndexedDbAPI.js',
                         '{{Media}}/js/tools/webrtc/EventSystem.js',
                         '{{Media}}/js/tools/webrtc/WebRTCHelper.js',
@@ -7603,10 +7286,6 @@
                 _debugTimer.loadStart = performance.now();
 
                 _roomStartTime = Date.now();
-
-                appDebug.sendReportsInterbal = setInterval(function () {
-                    appDebug.sendReportToServer();
-                }, 3000);
 
                 if (appDebug.isiOSwebView()) {
                     return Q.alert(text.webrtc.notices.openInBrowserAlert != null ? text.webrtc.notices.openInBrowserAlert : 'Open link in Safari browser to join the conference.');
@@ -7797,6 +7476,7 @@
                         var turnCredentials = response.slots.room.turnCredentials;
                         var socketServer = Q.url(response.slots.room.socketServer);
                         _debug = response.slots.room.debug;
+                        _diagnosticsOptions = response.slots.room.diagnostics || null;
 
                         overrideDefaultOptions(response.slots.room.options);
                         log('createRoomStream: Q.Streams.get', response.slots.room, response.slots.room.stream.fields);
@@ -8237,6 +7917,7 @@
                                     newRoomClientInstance.event.on('initNegotiationEnded', function () {
                                         log('switchTo: createOrJoinRoomStream: initNegotiationEnded')
                                         webrtcSignalingLib = newRoomClientInstance;
+                                        startDiagnostics();
 
                                         //updateParticipantData();
 
@@ -8309,10 +7990,7 @@
 
             if(webrtcSignalingLib && webrtcSignalingLib.localParticipant() != null) webrtcSignalingLib.localParticipant().online = false;
 
-            if(appDebug.sendReportsInterbal != null) {
-                appDebug.sendReportToServer();
-                clearTimeout(appDebug.sendReportsInterbal);
-            }
+            stopDiagnostics();
             _roomStream.leave();
             if(webrtcSignalingLib) webrtcSignalingLib.disconnect(null, byLocalUser);
 
@@ -8355,6 +8033,14 @@
             if(currentRoom != -1) {
                 Q.Media.WebRTCRooms.splice(currentRoom, 1);
             }
+        }
+
+        /**
+         * Diagnostics session of current call (Q.Media.Diagnostics.Session) or null
+         * @method diagnostics
+         */
+        module.diagnostics = function () {
+            return _diagnostics;
         }
 
         module.getWebrtcSignalingLib = function () {

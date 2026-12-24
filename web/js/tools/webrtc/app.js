@@ -2574,6 +2574,9 @@ Q.Media.WebRTCRoomClient = function app(options){
                 app.event.dispatch('webcastEnded', {participant:participant, data:data.content});
             } else if(data.type == 'parallelWebcastExists') {
                 app.event.dispatch('parallelWebcastExists', {participant:participant, data:data.content});
+            } else if(data.type == 'diagnostics') {
+                //health of participant's device/network sent by Q.Media.Diagnostics webrtc probe
+                app.event.dispatch('diagnosticsStatus', {participant:participant, content:data.content});
             } else if(data.type == 'online') {
                 //log('processDataTrackMessage online')
 

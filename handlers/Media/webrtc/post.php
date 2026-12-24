@@ -648,6 +648,7 @@ function Media_webrtc_post($params = array())
             'socketServer' => $socketServer,
             'turnCredentials' => $turnServers,
             'debug' => $debug,
+            'diagnostics' => Media_Diagnostics::clientOptions(),
             'options' => array(
                 'livestreaming' => $livestreamingConfig,
                 'limits' => $globalLimitsConfig

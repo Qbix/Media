@@ -174,6 +174,7 @@
 		"Media/webrtc/default/preview" : "{{Media}}/js/tools/webrtc/default/preview.js",
 		"Media/webrtc/call/preview" : "{{Media}}/js/tools/webrtc/call/preview.js",
 		"Media/webrtc/settings"  : "{{Media}}/js/tools/webrtc/webrtcSettings.js",
+		"Media/webrtc/diagnostics"  : "{{Media}}/js/tools/webrtc/diagnosticsDashboard.js",
 		"Media/webrtc/recordings"  : {
 			js: "{{Media}}/js/tools/webrtc/recordings.js",
 			css: "{{Media}}/css/tools/webrtcRecordings.css"
