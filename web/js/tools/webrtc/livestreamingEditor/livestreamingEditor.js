@@ -5319,6 +5319,189 @@
                         return dialogControlsBody;
                     }
 
+                    /*
+                     * "Name overlay style" section of the WebRTC group options: colors and label background (solid color,
+                     * one of the SVG presets, or a custom image) of the participants' name overlays
+                     * (GroupSource.overlayStyle, shared by all participants and scenes).
+                     * One section per GroupSource; it is moved into whichever cached layout dialog is shown.
+                     */
+                    var overlayStyleControls = (function () {
+                        var _sections = new Map(); // GroupSource -> section element
+                        var _presetStyles = null;  // Promise of [{ preset, style }]: preview styles, loaded once
+                        var PREVIEW_TEXTS = { name: 'Jane Cooper', caption: 'Product designer' };
+
+                        //<input type=color> only accepts #rrggbb; a removed (transparent) color keeps the last picked one in the input
+                        function toColorInputValue(color, fallback) {
+                            return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+                        }
+
+                        function createElement(tag, className, text) {
+                            var el = document.createElement(tag);
+                            if (className) el.className = className;
+                            if (text != null) el.appendChild(document.createTextNode(text));
+                            return el;
+                        }
+
+                        function loadPresetStyles() {
+                            if (!_presetStyles) {
+                                var composer = tool.canvasComposer;
+                                _presetStyles = Promise.all(composer.overlayPresets.map(function (preset) {
+                                    return composer.loadOverlayPresetStyle(preset).then(function (style) {
+                                        return { preset: preset, style: style };
+                                    }, function (e) {
+                                        console.warn(e.message);
+                                        return null;
+                                    });
+                                })).then(function (list) {
+                                    return list.filter(function (item) { return item != null; });
+                                });
+                            }
+                            return _presetStyles;
+                        }
+
+                        function createPreviewTile(title, onClick) {
+                            var tile = createElement('DIV', 'live-editor-overlay-preset');
+                            tile.title = title;
+                            var canvas = document.createElement('CANVAS');
+                            canvas.width = 400;
+                            canvas.height = 100;
+                            canvas.className = 'live-editor-overlay-preset-preview';
+                            tile.appendChild(canvas);
+                            tile.appendChild(createElement('DIV', 'live-editor-overlay-preset-title', title));
+                            tile.addEventListener('click', onClick);
+                            return { el: tile, canvas: canvas };
+                        }
+
+                        function createSection(groupSource) {
+                            var style = groupSource.overlayStyle;
+                            var composer = tool.canvasComposer;
+                            var section = createElement('DIV', 'live-editor-options-params-overlay-style');
+                            section.appendChild(createElement('DIV', 'live-editor-options-params-overlay-style-title', 'Name overlay style'));
+
+                            var _error = null, _loading = false;
+                            function load(promise) {
+                                _error = null;
+                                _loading = true;
+                                syncControls();
+                                return promise.then(function () {
+                                    _loading = false;
+                                    syncControls();
+                                }, function (e) {
+                                    _loading = false;
+                                    if (e.message != 'Superseded by another image') _error = e.message;
+                                    syncControls();
+                                });
+                            }
+
+                            //presets gallery: "Solid color" (live preview of the current colors) + the SVG designs.
+                            //Custom images (file/URL) are not offered: only the presets (GroupSource.loadOverlayBackgroundImage stays for the app's defaults)
+                            var gallery = createElement('DIV', 'live-editor-overlay-presets');
+                            section.appendChild(gallery);
+                            var solidTile = createPreviewTile('Solid color', function () {
+                                groupSource.setOverlayStyle('bgType', 'color');
+                            });
+                            gallery.appendChild(solidTile.el);
+                            var presetTiles = [];
+                            loadPresetStyles().then(function (items) {
+                                items.forEach(function (item) {
+                                    var tile = createPreviewTile(item.preset.title, function () {
+                                        load(groupSource.applyOverlayPreset(item.preset));
+                                    });
+                                    composer.renderOverlayPreview(tile.canvas, item.style, PREVIEW_TEXTS);
+                                    tile.presetId = item.preset.id;
+                                    presetTiles.push(tile);
+                                    gallery.appendChild(tile.el);
+                                });
+                                syncControls();
+                            });
+
+                            var statusCon = createElement('DIV', 'live-editor-options-params-overlay-style-status');
+                            section.appendChild(statusCon);
+
+                            //colors (also adjust the selected preset)
+                            function createColorRow(className, text, key, fallback) {
+                                var con = createElement('DIV', className);
+                                var input = document.createElement('INPUT');
+                                input.type = 'color';
+                                var remove = createElement('DIV', className + '-rem');
+                                remove.innerHTML = '&#10060;';
+                                remove.title = 'Transparent';
+                                con.appendChild(document.createTextNode(text));
+                                con.appendChild(input);
+                                con.appendChild(remove);
+                                section.appendChild(con);
+                                input.addEventListener('input', function () {
+                                    groupSource.setOverlayStyle(key, input.value);
+                                });
+                                remove.addEventListener('click', function () {
+                                    groupSource.setOverlayStyle(key, 'rgba(0, 0, 0, 0)');
+                                });
+                                return { input: input, fallback: fallback, key: key };
+                            }
+                            var bgColorRow = createColorRow('live-editor-options-params-captionbg', 'Background / border color: ', 'bgColor', '#26A553');
+                            var fontColorRow = createColorRow('live-editor-options-params-font-color', 'Font color: ', 'fontColor', '#FFFFFF');
+
+                            //text look
+                            var textCon = createElement('DIV', 'live-editor-options-params-overlay-style-text');
+                            function createCheckbox(text, key) {
+                                var checkbox = document.createElement('INPUT');
+                                checkbox.type = 'checkbox';
+                                var label = createElement('LABEL');
+                                label.appendChild(checkbox);
+                                label.appendChild(document.createTextNode(text));
+                                textCon.appendChild(label);
+                                checkbox.addEventListener('change', function () {
+                                    groupSource.setOverlayStyle(key, checkbox.checked);
+                                });
+                                return checkbox;
+                            }
+                            var boldCheckbox = createCheckbox('Bold name', 'nameBold');
+                            var shadowCheckbox = createCheckbox('Text shadow', 'textShadow');
+                            section.appendChild(textCon);
+
+                            function syncControls() {
+                                var isImage = style.bgType == 'image';
+                                [bgColorRow, fontColorRow].forEach(function (row) {
+                                    row.input.value = toColorInputValue(style[row.key], row.input.value || row.fallback);
+                                });
+                                boldCheckbox.checked = !!style.nameBold;
+                                shadowCheckbox.checked = style.textShadow !== false;
+
+                                //the solid color tile shows the current colors; the applied preset is highlighted
+                                composer.renderOverlayPreview(solidTile.canvas, {
+                                    bgType: 'color', bgColor: style.bgColor, fontColor: style.fontColor,
+                                    nameBold: style.nameBold, textShadow: style.textShadow
+                                }, PREVIEW_TEXTS);
+                                solidTile.el.classList.toggle('live-editor-overlay-preset-selected', !isImage);
+                                presetTiles.forEach(function (tile) {
+                                    tile.el.classList.toggle('live-editor-overlay-preset-selected', isImage && style.presetId == tile.presetId);
+                                });
+
+                                statusCon.textContent = _loading ? 'Loading...' : (_error || '');
+                                statusCon.style.display = _loading || _error ? '' : 'none';
+                                statusCon.classList.toggle('live-editor-options-params-overlay-style-error', !!_error && !_loading);
+                            }
+                            syncControls();
+                            groupSource.eventDispatcher.on('overlayStyleChanged', syncControls);
+
+                            return section;
+                        }
+
+                        function get(groupSource) {
+                            if (!groupSource || !groupSource.overlayStyle) return null;
+                            var section = _sections.get(groupSource);
+                            if (!section) {
+                                section = createSection(groupSource);
+                                _sections.set(groupSource, section);
+                            }
+                            return section;
+                        }
+
+                        return {
+                            get: get
+                        }
+                    }())
+
                     var canvasLayoutOptions = (function () {
                         let _selectedSource = null;
                         var _dialogEl = null;
@@ -5489,6 +5672,12 @@
                             audioBgCon.appendChild(document.createTextNode("Layout background color: "));
                             audioBgCon.appendChild(removeBg);
 
+                            //name overlay style (shared by the whole group): the section is filled in showLayoutParams
+                            var overlayStyleSlot = document.createElement('DIV');
+                            dialogBodyInner.appendChild(overlayStyleSlot);
+                            dialogBodyInner._overlayStyleSlot = overlayStyleSlot;
+                            dialogBodyInner._groupSource = webrtcGroupListItem.sceneItemInstance.source;
+
                             var overlaySourcesCon = document.createElement('DIV');
                             overlaySourcesCon.className = 'live-editor-options-params-overlays';
                             dialogBodyInner.appendChild(overlaySourcesCon);
@@ -5561,7 +5750,11 @@
                             log('showLayoutParams')
 
                             _dialogBody.innerHTML = '';
-                            _dialogBody.appendChild(createParamsList());
+                            var paramsList = createParamsList();
+                            //the dialogs are cached per scene/layout; the overlay style section is one per group, so move it here
+                            var overlayStyleSection = paramsList._overlayStyleSlot ? overlayStyleControls.get(paramsList._groupSource) : null;
+                            if (overlayStyleSection) paramsList._overlayStyleSlot.appendChild(overlayStyleSection);
+                            _dialogBody.appendChild(paramsList);
                         }
 
                         function showDialog(source) {
@@ -5721,41 +5914,11 @@
                             descCaptionCon.appendChild(captionInput);
                             dialogBodyInner.appendChild(descriptionCon);
 
-                            //label background (also the border color)
-                            var bgColorCon = document.createElement('DIV');
-                            bgColorCon.className = 'live-editor-options-params-captionbg'
-                            var bgColorInput = document.createElement('INPUT');
-                            bgColorInput.type = 'color';
-                            bgColorInput.name = 'captionBgColor';
-                            var removeBg = document.createElement('DIV');
-                            removeBg.className = 'live-editor-options-params-captionbg-rem'
-                            removeBg.innerHTML = '&#10060;'
-                            bgColorCon.appendChild(document.createTextNode("Caption background color: "));
-                            bgColorCon.appendChild(bgColorInput);
-                            bgColorCon.appendChild(removeBg);
-                            dialogBodyInner.appendChild(bgColorCon);
-
-                            var fontColorCon = document.createElement('DIV');
-                            fontColorCon.className = 'live-editor-options-params-font-color'
-                            var fontColorInput = document.createElement('INPUT');
-                            fontColorInput.type = 'color';
-                            fontColorInput.name = 'captionFontColor';
-                            var removeColor = document.createElement('DIV');
-                            removeColor.className = 'live-editor-options-params-font-color-rem'
-                            removeColor.innerHTML = '&#10060;'
-                            fontColorCon.appendChild(document.createTextNode("Caption font color: "));
-                            fontColorCon.appendChild(fontColorInput);
-                            fontColorCon.appendChild(removeColor);
-                            dialogBodyInner.appendChild(fontColorCon);
+                            //overlay colors / background image are WebRTC group settings (webrtcLayoutOptions, overlayStyleControls)
 
                             dialogBodyInner.appendChild(createBgFiltersParams());
 
                             _layoutParamsEl = dialogBodyInner;
-
-                            //<input type=color> only accepts #rrggbb; a removed (transparent) color keeps the last picked one in the input
-                            function toColorInputValue(color, fallback) {
-                                return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
-                            }
 
                             //fill the controls from the current settings (the dialog is cached, so this also runs on param changes)
                             function syncControls() {
@@ -5767,8 +5930,6 @@
                                 showBorder.checked = userParams.showBorder ? true : false;
                                 if (document.activeElement != nameInput) nameInput.value = userParams.name || '';
                                 if (document.activeElement != captionInput) captionInput.value = userParams.caption || '';
-                                bgColorInput.value = toColorInputValue(userParams.bgColor, bgColorInput.value || '#26A553');
-                                fontColorInput.value = toColorInputValue(userParams.fontColor, fontColorInput.value || '#FFFFFF');
                             }
                             syncControls();
                             webrtcUser.on('paramChanged', syncControls);
@@ -5808,18 +5969,6 @@
                             captionInput.addEventListener('change', function () {
                                 webrtcUser.captionEditedByUser = true;
                                 webrtcUser.setParam('caption', captionInput.value);
-                            });
-                            bgColorInput.addEventListener('input', function () {
-                                webrtcUser.setParam('bgColor', bgColorInput.value);
-                            });
-                            fontColorInput.addEventListener('input', function () {
-                                webrtcUser.setParam('fontColor', fontColorInput.value);
-                            });
-                            removeBg.addEventListener('click', function () {
-                                webrtcUser.setParam('bgColor', 'rgba(0, 0, 0, 0)');
-                            });
-                            removeColor.addEventListener('click', function () {
-                                webrtcUser.setParam('fontColor', 'rgba(0, 0, 0, 0)');
                             });
 
                             _generatedDialogs.push({

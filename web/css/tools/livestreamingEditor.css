@@ -1274,6 +1274,65 @@
     margin-right: 5px;
 }
 
+.live-editor-options-params-body .live-editor-options-params-overlay-style {
+    margin-top: 15px;
+}
+.live-editor-options-params-body .live-editor-options-params-overlay-style-title {
+    font-weight: bold;
+    margin-bottom: 5px;
+}
+.live-editor-options-params-body .live-editor-overlay-presets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+    margin: 5px 0 10px;
+}
+.live-editor-options-params-body .live-editor-overlay-preset {
+    cursor: pointer;
+    border-radius: 6px;
+    padding: 4px;
+    border: 2px solid transparent;
+    background: rgba(127, 127, 127, 0.08);
+}
+.live-editor-options-params-body .live-editor-overlay-preset:hover {
+    border-color: rgba(79, 140, 255, 0.5);
+}
+.live-editor-options-params-body .live-editor-overlay-preset-selected,
+.live-editor-options-params-body .live-editor-overlay-preset-selected:hover {
+    border-color: #4F8CFF;
+}
+.live-editor-options-params-body .live-editor-overlay-preset-preview {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 4 / 1;
+    border-radius: 3px;
+    /* stands in for the video under the label, so that transparency is visible */
+    background: linear-gradient(135deg, #5b6b7d 0%, #8a9aa8 45%, #3f4a57 100%);
+}
+.live-editor-options-params-body .live-editor-overlay-preset-title {
+    font-size: 12px;
+    text-align: center;
+    margin-top: 3px;
+}
+.live-editor-options-params-body .live-editor-options-params-overlay-style-text label {
+    margin-right: 15px;
+}
+.live-editor-options-params-body .live-editor-options-params-overlay-style-text {
+    margin-top: 10px;
+}
+.live-editor-options-params-body .live-editor-options-params-captionbg-rem,
+.live-editor-options-params-body .live-editor-options-params-font-color-rem {
+    cursor: pointer;
+}
+.live-editor-options-params-body .live-editor-options-params-overlay-style-status {
+    margin: 0 0 5px;
+    font-size: 12px;
+}
+.live-editor-options-params-body .live-editor-options-params-overlay-style-error {
+    color: #d32f2f;
+}
+
 .live-editor-options-params-body .live-editor-options-params-chromakey {
     padding-left: 15px;
 }

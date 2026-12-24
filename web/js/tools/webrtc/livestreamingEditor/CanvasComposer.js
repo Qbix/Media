@@ -2545,19 +2545,20 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
 
         // largest font size <= maxSize whose text fits maxWidth; cached (text width/height scale linearly with size)
-        function fitFont(text, maxSize, maxWidth) {
-            const key = text + '|' + Math.round(maxSize) + '|' + Math.round(maxWidth);
+        function fitFont(text, maxSize, maxWidth, weight, ctx = _inputCtx) {
+            const prefix = weight ? weight + ' ' : '';
+            const key = prefix + text + '|' + Math.round(maxSize) + '|' + Math.round(maxWidth);
             let info = _overlayFontCache.get(key);
             if (info) return info;
-            _inputCtx.save();
-            _inputCtx.font = maxSize + 'px Arial, sans-serif';
-            const m = _inputCtx.measureText(text);
-            _inputCtx.restore();
+            ctx.save();
+            ctx.font = prefix + maxSize + 'px Arial, sans-serif';
+            const m = ctx.measureText(text);
+            ctx.restore();
             const scale = m.width > maxWidth && m.width > 0 ? Math.max(0, maxWidth) / m.width : 1;
             const fontSize = Math.max(1, Math.floor(maxSize * scale));
             const k = fontSize / maxSize;
             info = {
-                font: fontSize + 'px Arial, sans-serif',
+                font: prefix + fontSize + 'px Arial, sans-serif',
                 height: (m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) * k
             };
             if (_overlayFontCache.size > 500) _overlayFontCache.clear();
@@ -2571,6 +2572,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             const group = sceneItem.parentGroup;
             if (!webrtcUser || !webrtcUser.params || !group || !group.items || !sceneItem.key) return;
             const params = webrtcUser.params;
+            const style = group.source && group.source.overlayStyle ? group.source.overlayStyle : DEFAULT_OVERLAY_STYLE;
             const nameVis = overlayVisibility(params.showName, webrtcUser.nameToggledAt, now);
             const borderVis = overlayVisibility(params.showBorder, webrtcUser.borderToggledAt, now);
             if (nameVis <= 0 && borderVis <= 0) return;
@@ -2595,13 +2597,13 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             _inputCtx.rect(rect.x, rect.y, rect.width, rect.height);
             _inputCtx.clip();
 
-            if (borderVis > 0) drawParticipantBorder(rect, params, borderVis, alpha);
-            if (nameVis > 0) drawParticipantNameLabel(rect, params, nameVis);
+            if (borderVis > 0) drawParticipantBorder(rect, style, borderVis, alpha);
+            if (nameVis > 0) drawParticipantNameLabel(rect, params, style, nameVis);
 
             _inputCtx.restore();
         }
 
-        function drawParticipantBorder(rect, params, visibility, alpha) {
+        function drawParticipantBorder(rect, style, visibility, alpha) {
             if (rect.width < 40 || rect.height < 40) return;
             const whiteWidth = 6, colorWidth = 10;
             _inputCtx.globalAlpha = alpha * visibility;
@@ -2610,45 +2612,203 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             _inputCtx.strokeRect(rect.x + whiteWidth / 2, rect.y + whiteWidth / 2, rect.width - whiteWidth, rect.height - whiteWidth);
             const inset = whiteWidth + colorWidth / 2;
             _inputCtx.lineWidth = colorWidth;
-            _inputCtx.strokeStyle = params.bgColor;
+            _inputCtx.strokeStyle = style.bgColor;
             _inputCtx.strokeRect(rect.x + inset, rect.y + inset, rect.width - inset * 2, rect.height - inset * 2);
             _inputCtx.globalAlpha = alpha;
         }
 
-        // label at the bottom of the rect: 20% of its height (max 100px), slides up when shown, down when hidden
-        function drawParticipantNameLabel(rect, params, visibility) {
+        // label at the bottom of the rect: 20% of its height (max 100px), slides up when shown, down when hidden.
+        // Text insets of the style are in label heights (presets keep the text clear of their accent shapes).
+        function drawParticipantNameLabel(rect, params, style, visibility, ctx = _inputCtx) {
             const name = params.name ? String(params.name).toUpperCase() : '';
             const caption = params.caption ? String(params.caption) : '';
             if (!name && !caption) return;
 
             const labelHeight = Math.min(rect.height * 0.2, 100);
             const labelY = rect.y + rect.height - labelHeight * visibility;
-            const padding = 20;
-            const maxTextWidth = rect.width - padding * 2;
+            const paddingLeft = style.textInsetLeft != null ? labelHeight * style.textInsetLeft : 20;
+            const paddingRight = style.textInsetRight != null ? labelHeight * style.textInsetRight : 20;
+            const maxTextWidth = rect.width - paddingLeft - paddingRight;
             if (maxTextWidth <= 0) return;
 
-            _inputCtx.fillStyle = params.bgColor;
-            _inputCtx.fillRect(rect.x, labelY, rect.width, labelHeight);
+            drawOverlayLabelBackground(ctx, rect.x, labelY, rect.width, labelHeight, style);
 
-            const nameFont = fitFont(name, labelHeight * 0.4, maxTextWidth);
-            const captionFont = caption ? fitFont(caption, labelHeight * 0.2, maxTextWidth) : null;
+            const nameFont = fitFont(name, labelHeight * 0.4, maxTextWidth, style.nameBold ? 'bold' : '', ctx);
+            const captionFont = caption ? fitFont(caption, labelHeight * 0.2, maxTextWidth, '', ctx) : null;
             const nameHeight = name ? nameFont.height : 0;
 
-            _inputCtx.shadowBlur = 5;
-            _inputCtx.shadowOffsetX = 2;
-            _inputCtx.shadowOffsetY = 3;
-            _inputCtx.shadowColor = 'black';
-            _inputCtx.fillStyle = params.fontColor;
-            _inputCtx.textAlign = 'left';
-            _inputCtx.textBaseline = 'alphabetic';
+            if (style.textShadow !== false) {
+                ctx.shadowBlur = 5;
+                ctx.shadowOffsetX = 2;
+                ctx.shadowOffsetY = 3;
+                ctx.shadowColor = 'black';
+            }
+            ctx.fillStyle = style.fontColor;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'alphabetic';
             if (name) {
-                _inputCtx.font = nameFont.font;
-                _inputCtx.fillText(name, rect.x + padding, labelY + nameHeight + labelHeight * 0.05);
+                ctx.font = nameFont.font;
+                ctx.fillText(name, rect.x + paddingLeft, labelY + nameHeight + labelHeight * 0.05);
             }
             if (captionFont) {
-                _inputCtx.font = captionFont.font;
-                _inputCtx.fillText(caption, rect.x + padding, labelY + nameHeight + captionFont.height + labelHeight * 0.1);
+                ctx.font = captionFont.font;
+                ctx.fillText(caption, rect.x + paddingLeft, labelY + nameHeight + captionFont.height + labelHeight * 0.1);
             }
+        }
+
+        // a name label filling the canvas (label height = canvas height, max 100px): previews in the overlay style picker
+        function renderOverlayPreview(canvas, style, texts = {}) {
+            const ctx = canvas.getContext('2d');
+            const h = Math.min(canvas.height, 100);
+            ctx.save();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawParticipantNameLabel({ x: 0, y: canvas.height - h * 5, width: canvas.width, height: h * 5 }, { name: texts.name, caption: texts.caption }, style, 1, ctx);
+            ctx.restore();
+        }
+
+        const DEFAULT_OVERLAY_STYLE = createOverlayStyle();
+        const OVERLAY_RASTER_CACHE_SIZE = 24;
+        const OVERLAY_RASTER_MAX_SIDE = 4096;
+
+        // label background: the group's image (stretch / cover / sliced), else its solid color
+        function drawOverlayLabelBackground(ctx, x, y, w, h, style) {
+            const img = style.bgType === 'image' ? style.bgImage : null;
+            if (!img || w < 1 || h < 1) {
+                ctx.fillStyle = style.bgColor;
+                ctx.fillRect(x, y, w, h);
+                return;
+            }
+            const natW = img.naturalWidth, natH = img.naturalHeight;
+            const fit = style.bgImageFit;
+
+            if (fit === 'cover') {
+                const raster = getOverlayImageRaster(style, Math.max(w / natW, h / natH));
+                const k = Math.max(w / raster.width, h / raster.height);
+                const sw = w / k, sh = h / k;
+                ctx.drawImage(raster.src, (raster.width - sw) / 2, (raster.height - sh) / 2, sw, sh, x, y, w, h);
+            } else if (fit === 'sliced' || fit === 'nineSlice') {
+                // left/right ends keep their proportions (scaled to the label height, which is 20% of the tile height),
+                // the middle stretches horizontally: lower-third designs keep their shapes on any tile width
+                const scale = h / natH;
+                const raster = getOverlayImageRaster(style, scale);
+                let left = Math.max(0, Number(style.bgImageSlice) || 0);
+                let right = style.bgImageSliceRight != null && style.bgImageSliceRight !== '' ? Math.max(0, Number(style.bgImageSliceRight) || 0) : left;
+                if (left + right > natW - 1) {
+                    const k = (natW - 1) / (left + right);
+                    left *= k;
+                    right *= k;
+                }
+                let dl = left * scale, dr = right * scale;
+                if (dl + dr > w) {          // label narrower than both ends: squeeze them
+                    const k = w / (dl + dr);
+                    dl *= k;
+                    dr *= k;
+                }
+                const pieces = left + right > 0 ? getSlicedPieces(raster, Math.round(left * raster.scale), Math.round(right * raster.scale)) : null;
+                if (!pieces) {
+                    ctx.drawImage(raster.src, 0, 0, raster.width, raster.height, x, y, w, h);
+                    return;
+                }
+                // whole destination pixels: fractional piece boundaries leave visible seams
+                const dx = [Math.round(x), Math.round(x + dl), Math.round(x + w - dr), Math.round(x + w)];
+                const y0 = Math.round(y), y1 = Math.round(y + h);
+                for (let i = 0; i < 3; i++) {
+                    const dw = dx[i + 1] - dx[i];
+                    if (!pieces[i] || dw <= 0 || y1 <= y0) continue;
+                    ctx.drawImage(pieces[i], dx[i], y0, dw, y1 - y0);
+                }
+            } else {
+                const raster = style.bgImageIsSvg ? getOverlayImageRaster(style, null, w, h) : getOverlayImageRaster(style, 1);
+                ctx.drawImage(raster.src, 0, 0, raster.width, raster.height, x, y, w, h);
+            }
+        }
+
+        /*
+         * Left end, middle and right end of a sliced image, each in its own canvas (cached on the raster): scaling a
+         * sub-rect of one image makes the browser sample pixels of the neighbouring piece (a colored line at the joins).
+         */
+        function getSlicedPieces(raster, left, right) {
+            const key = left + '|' + right;
+            if (!raster.sliced || raster.sliced.key !== key) {
+                const sx = [0, left, raster.width - right, raster.width];
+                const pieces = [];
+                for (let i = 0; i < 3; i++) {
+                    const pw = sx[i + 1] - sx[i];
+                    if (pw <= 0) { pieces.push(null); continue; }
+                    const piece = document.createElement('canvas');
+                    piece.width = pw;
+                    piece.height = raster.height;
+                    piece.getContext('2d').drawImage(raster.src, sx[i], 0, pw, raster.height, 0, 0, pw, raster.height);
+                    pieces.push(piece);
+                }
+                raster.sliced = { key: key, pieces: pieces };
+            }
+            return raster.sliced.pieces;
+        }
+
+        /*
+         * Bitmap to draw a label background from.
+         * Raster image: the image itself (scale 1). SVG: rasterized at the needed resolution, so that it is sharp at any
+         * label size instead of being upscaled from its intrinsic size. With `scale`, the SVG keeps its aspect ratio
+         * (scale is rounded up to 1/4 steps so the label animations do not rasterize on every frame); with w/h (stretch)
+         * it is rasterized at that size. Rasterizations are cached on the style (cleared when the image changes).
+         * @return {Object} { src, width, height, scale: raster pixels per image pixel }
+         */
+        function getOverlayImageRaster(style, scale, w, h) {
+            const img = style.bgImage;
+            const natW = img.naturalWidth, natH = img.naturalHeight;
+            if (!style.bgImageIsSvg) {
+                let original = style.rasterCache.get('original');
+                if (!original) {
+                    original = { src: img, width: natW, height: natH, scale: 1 };
+                    style.rasterCache.set('original', original);
+                }
+                return original;
+            }
+
+            let rw, rh;
+            if (scale != null) {
+                scale = Math.ceil(scale * 4) / 4;
+                rw = natW * scale;
+                rh = natH * scale;
+            } else {
+                rw = w;
+                rh = h;
+            }
+            const limit = Math.min(1, OVERLAY_RASTER_MAX_SIDE / Math.max(rw, rh));
+            rw = Math.max(1, Math.round(rw * limit));
+            rh = Math.max(1, Math.round(rh * limit));
+
+            const key = rw + 'x' + rh;
+            let raster = style.rasterCache.get(key);
+            if (raster) {
+                style.rasterCache.delete(key);      // keep recently used ones last (LRU order)
+                style.rasterCache.set(key, raster);
+                return raster;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = rw;
+            canvas.height = rh;
+            canvas.getContext('2d').drawImage(img, 0, 0, rw, rh);
+            raster = { src: canvas, width: rw, height: rh, scale: rw / natW };
+            style.rasterCache.set(key, raster);
+            if (style.rasterCache.size > OVERLAY_RASTER_CACHE_SIZE) style.rasterCache.delete(style.rasterCache.keys().next().value);
+            return raster;
+        }
+
+        /**
+         * Style object of a preset for its preview (the preset's SVG loaded, not applied to any group).
+         * @return {Promise} resolves with the style object
+         */
+        function loadOverlayPresetStyle(preset) {
+            return new Promise(function (resolve, reject) {
+                const img = new Image();
+                img.onload = function () {
+                    resolve(createOverlayStyle(Object.assign({ bgType: 'image', bgImage: img, bgImageIsSvg: true, bgImageUrl: img.src, bgImageName: preset.title, presetId: preset.id }, preset.style)));
+                };
+                img.onerror = function () { reject(new Error('Overlay preset ' + preset.id + ' could not be loaded')); };
+                img.src = getOverlayPresetUrl(preset);
+            });
         }
 
         // kept for API compatibility: the overlay is controlled by the shared WebRTCUser params
@@ -2991,6 +3151,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             hideName: hideName,
             displayBorder: displayBorder,
             hideBorder: hideBorder,
+            renderOverlayPreview: renderOverlayPreview,
+            loadOverlayPresetStyle: loadOverlayPresetStyle,
             moveit: moveit
         }
     }());
@@ -4244,7 +4406,11 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         muteSceneItem: muteSceneItem,
         unmuteSceneItem: unmuteSceneItem,
         findSceneItems: findSceneItems,
-        getSources: getSources
+        getSources: getSources,
+        overlayPresets: OVERLAY_PRESETS,
+        getOverlayPresetUrl: getOverlayPresetUrl,
+        loadOverlayPresetStyle: videoComposer.loadOverlayPresetStyle,
+        renderOverlayPreview: videoComposer.renderOverlayPreview
     }
 }
 
@@ -4334,6 +4500,95 @@ function GroupSceneItem(sourceInstance, sceneId, tool) {
     } 
 }
 
+/*
+ * Ready-made name overlay designs (SVG lower thirds in {{Media}}/img/livestreamingEditor/overlays, 400x100).
+ * Each SVG keeps its decorations in the left/right ends (bgImageSlice / bgImageSliceRight, in SVG px) and is
+ * horizontally uniform in between, so with the 'sliced' fit the ends keep their shapes on any tile width.
+ * Text insets are in label heights (the label is 100 SVG px high), so the text clears the accent shapes.
+ * To add a design: put the SVG in that folder and add an entry here.
+ */
+const OVERLAY_PRESETS = [
+    { id: 'glass', title: 'Glass', file: 'glass.svg',
+        style: { bgColor: '#4F8CFF', fontColor: '#FFFFFF', bgImageFit: 'sliced', bgImageSlice: 44, bgImageSliceRight: 24, textShadow: false, nameBold: true, textInsetLeft: 0.4, textInsetRight: 0.24 } },
+    { id: 'headline', title: 'Headline', file: 'headline.svg',
+        style: { bgColor: '#E53935', fontColor: '#FFFFFF', bgImageFit: 'sliced', bgImageSlice: 24, bgImageSliceRight: 62, textShadow: false, nameBold: true, textInsetLeft: 0.26, textInsetRight: 0.62 } },
+    { id: 'pill', title: 'Gradient pill', file: 'pill.svg',
+        style: { bgColor: '#C21DD6', fontColor: '#FFFFFF', bgImageFit: 'sliced', bgImageSlice: 50, bgImageSliceRight: 50, textShadow: false, nameBold: true, textInsetLeft: 0.45, textInsetRight: 0.45 } },
+    { id: 'neon', title: 'Neon', file: 'neon.svg',
+        style: { bgColor: '#00E5FF', fontColor: '#E0FCFF', bgImageFit: 'sliced', bgImageSlice: 46, bgImageSliceRight: 24, textShadow: false, nameBold: true, textInsetLeft: 0.48, textInsetRight: 0.26 } },
+    { id: 'sport', title: 'Sport', file: 'sport.svg',
+        style: { bgColor: '#FFC400', fontColor: '#FFFFFF', bgImageFit: 'sliced', bgImageSlice: 80, bgImageSliceRight: 32, textShadow: false, nameBold: true, textInsetLeft: 0.8, textInsetRight: 0.36 } },
+    { id: 'minimal', title: 'Minimal light', file: 'minimal.svg',
+        style: { bgColor: '#00B3A4', fontColor: '#1B1F27', bgImageFit: 'sliced', bgImageSlice: 30, bgImageSliceRight: 14, textShadow: false, nameBold: true, textInsetLeft: 0.34, textInsetRight: 0.2 } },
+    { id: 'gold', title: 'Gold', file: 'gold.svg',
+        style: { bgColor: '#C9A54C', fontColor: '#F3E2A8', bgImageFit: 'sliced', bgImageSlice: 44, bgImageSliceRight: 20, textShadow: false, nameBold: true, textInsetLeft: 0.48, textInsetRight: 0.22 } },
+    { id: 'tab', title: 'Live tab', file: 'tab.svg',
+        style: { bgColor: '#FF6B35', fontColor: '#FFFFFF', bgImageFit: 'sliced', bgImageSlice: 112, bgImageSliceRight: 16, textShadow: false, nameBold: true, textInsetLeft: 1.22, textInsetRight: 0.2 } },
+    { id: 'underline', title: 'Underline', file: 'underline.svg',
+        style: { bgColor: '#FF3D7F', fontColor: '#FFFFFF', bgImageFit: 'sliced', bgImageSlice: 140, bgImageSliceRight: 0, textShadow: true, nameBold: true, textInsetLeft: 0.2, textInsetRight: 0.2 } }
+];
+// preset applied to new WebRTC groups (unless liveStreaming.overlayStyle.preset says otherwise)
+const DEFAULT_OVERLAY_PRESET = 'minimal';
+// style keys a preset sets
+const OVERLAY_PRESET_KEYS = ['bgColor', 'fontColor', 'bgImageFit', 'bgImageSlice', 'bgImageSliceRight', 'textShadow', 'nameBold', 'textInsetLeft', 'textInsetRight'];
+
+function pickPresetKeys(values) {
+    let picked = {};
+    for (let key of OVERLAY_PRESET_KEYS) {
+        if (values[key] != null) picked[key] = values[key];
+    }
+    return picked;
+}
+
+function getOverlayPresetUrl(preset) {
+    const path = '{{Media}}/img/livestreamingEditor/overlays/' + preset.file;
+    return typeof Q !== 'undefined' && Q.url ? Q.url(path) : path;
+}
+
+function isSameOrigin(url) {
+    try {
+        return new URL(url, location.href).origin === location.origin;
+    } catch (e) {
+        return false;
+    }
+}
+
+/*
+ * Name overlay style (GroupSource.overlayStyle; also the presets' preview styles).
+ *  - bgType: 'color' | 'image' - label background. With 'image', bgColor is still the border color and the label
+ *    background while the image is not loaded.
+ *  - bgImageFit: 'stretch' | 'cover' (crop to fill) | 'sliced' (the left/right ends, bgImageSlice/bgImageSliceRight
+ *    image px wide, keep their proportions; the middle stretches horizontally). An SVG is re-rasterized at the
+ *    label's size, so it stays sharp at any size.
+ *  - textInsetLeft/Right: text padding in label heights (null: 20px); nameBold, textShadow: text look.
+ */
+function createOverlayStyle(values = {}) {
+    let style = {
+        bgType: 'color',
+        bgColor: '#26A553',
+        fontColor: '#FFFFFF',
+        bgImageUrl: null,       // remote URL, data: URL of an image from disk, or a preset's URL
+        bgImageName: null,      // shown in the editor
+        bgImage: null,          // loaded HTMLImageElement
+        bgImageIsSvg: false,
+        bgImageFit: 'stretch',
+        bgImageSlice: 20,
+        bgImageSliceRight: null, // null: same as bgImageSlice
+        textShadow: true,
+        nameBold: false,
+        textInsetLeft: null,
+        textInsetRight: null,
+        presetId: null          // id of the applied OVERLAY_PRESETS entry, null for a custom style
+    };
+    for (let key in style) {
+        if (key !== 'bgImage' && key !== 'bgImageUrl' && values[key] != null) style[key] = values[key];
+    }
+    if (values.bgImage && values.bgImage.naturalWidth != null) style.bgImage = values.bgImage; // a loaded image
+    if (values.bgImageUrl) style.bgImageUrl = values.bgImageUrl;
+    style.rasterCache = new Map(); // SVG rasterizations and sliced pieces, see getOverlayImageRaster
+    return style;
+}
+
 function GroupSource(tool) {
     let groupInstance = this;
     this.groupType = null;
@@ -4384,6 +4639,104 @@ function GroupSource(tool) {
     }
 
     this.eventDispatcher = new EventSystem();
+
+    /*
+     * Style of the participants' name overlays (label + border), shared by every participant and every scene that
+     * renders this group (see createOverlayStyle). Per participant there are only the texts (WebRTCUser.params.name/caption).
+     * Defaults can be set in the WebRTC options: liveStreaming.overlayStyle = { preset, bgColor, fontColor, bgImage, bgImageFit, ... }
+     * (preset: id of one of OVERLAY_PRESETS, DEFAULT_OVERLAY_PRESET if not set; null/false: solid color).
+     */
+    let styleDefaults = (tool && tool.webrtcSignalingLib && tool.webrtcSignalingLib.getOptions && tool.webrtcSignalingLib.getOptions().liveStreaming || {}).overlayStyle || {};
+    let defaultPresetId = styleDefaults.preset !== undefined ? styleDefaults.preset : (styleDefaults.bgImage ? null : DEFAULT_OVERLAY_PRESET);
+    let defaultPreset = defaultPresetId ? OVERLAY_PRESETS.find(function (p) { return p.id === defaultPresetId; }) : null;
+    // the preset's colors/text settings apply at once (also while its SVG loads); explicit option values win
+    this.overlayStyle = createOverlayStyle(Object.assign({}, defaultPreset ? defaultPreset.style : {}, styleDefaults));
+    let imageLoadId = 0;
+
+    function dispatchStyleChange(key, value) {
+        groupInstance.eventDispatcher.dispatch('overlayStyleChanged', { key: key, value: value });
+    }
+
+    this.setOverlayStyle = function (key, value) {
+        if (groupInstance.overlayStyle[key] === value) return;
+        groupInstance.overlayStyle[key] = value;   // presetId stays: colors/text options adjust the selected preset
+        dispatchStyleChange(key, value);
+    };
+
+    /**
+     * Loads a label background image; on success it becomes the background (bgType = 'image').
+     * A remote image must be served with CORS headers: an image without them would taint the canvas and break the
+     * livestream/recording (captureStream), so it is rejected instead.
+     * @param {String} url remote URL, or data:/blob: URL of a file from disk
+     * @param {Object} [options] { name: shown in the editor, isSvg: true if known to be SVG (e.g. File.type),
+     *  preset: preset whose style is applied together with the image (see applyOverlayPreset) }
+     * @return {Promise} resolves with the image, rejects if it can not be loaded
+     */
+    this.loadOverlayBackgroundImage = function (url, options = {}) {
+        const loadId = ++imageLoadId;
+        return new Promise(function (resolve, reject) {
+            const img = new Image();
+            if (!/^(data|blob):/i.test(url) && !isSameOrigin(url)) img.crossOrigin = 'anonymous';
+            img.onload = function () {
+                if (loadId !== imageLoadId) return reject(new Error('Superseded by another image'));
+                if (!img.naturalWidth || !img.naturalHeight) return reject(new Error('Image has no size'));
+                let style = groupInstance.overlayStyle;
+                let changes = {
+                    bgImage: img,
+                    bgImageUrl: url,
+                    bgImageName: options.name || url.split(/[?#]/)[0].split('/').pop(),
+                    bgImageIsSvg: options.isSvg != null ? !!options.isSvg : /^data:image\/svg\+xml|\.svg([?#]|$)/i.test(url),
+                    presetId: options.preset ? options.preset.id : null
+                };
+                // a preset brings its colors, fit and text placement; a custom image keeps colors/fit, but the text
+                // insets were made for the previous preset's shapes
+                Object.assign(changes, options.preset ? options.preset.style : { textInsetLeft: null, textInsetRight: null });
+                Object.assign(style, changes);
+                style.rasterCache.clear();
+                for (let key in changes) dispatchStyleChange(key, changes[key]);
+                if (style.bgType !== 'image') {
+                    style.bgType = 'image';
+                    dispatchStyleChange('bgType', 'image');
+                }
+                resolve(img);
+            };
+            img.onerror = function () {
+                reject(new Error(img.crossOrigin ? 'Image could not be loaded. A remote image must allow cross-origin access (CORS).' : 'Image could not be loaded.'));
+            };
+            img.src = url;
+        });
+    };
+
+    // applies one of OVERLAY_PRESETS (its SVG + colors, fit and text placement)
+    this.applyOverlayPreset = function (presetOrId) {
+        const preset = typeof presetOrId === 'string' ? OVERLAY_PRESETS.find(function (p) { return p.id === presetOrId; }) : presetOrId;
+        if (!preset) return Promise.reject(new Error('Unknown overlay preset ' + presetOrId));
+        return groupInstance.loadOverlayBackgroundImage(getOverlayPresetUrl(preset), { name: preset.title, isSvg: true, preset: preset });
+    };
+
+    this.removeOverlayBackgroundImage = function () {
+        imageLoadId++;
+        let style = groupInstance.overlayStyle;
+        style.bgImage = style.bgImageUrl = style.bgImageName = style.presetId = null;
+        style.textInsetLeft = style.textInsetRight = null;
+        style.bgImageIsSvg = false;
+        style.rasterCache.clear();
+        dispatchStyleChange('bgImage', null);
+        groupInstance.setOverlayStyle('bgType', 'color');
+    };
+
+    if (defaultPreset) {
+        // the preset's style first, then the explicit option values over it (applyOverlayPreset resets them)
+        this.loadOverlayBackgroundImage(getOverlayPresetUrl(defaultPreset), {
+            name: defaultPreset.title, isSvg: true, preset: { id: defaultPreset.id, style: Object.assign({}, defaultPreset.style, pickPresetKeys(styleDefaults)) }
+        }).catch(function (e) {
+            console.warn('GroupSource: default overlay preset', e.message);
+        });
+    } else if (styleDefaults.bgImage) {
+        this.loadOverlayBackgroundImage(styleDefaults.bgImage).catch(function (e) {
+            console.warn('GroupSource: default overlay background image', e.message);
+        });
+    }
 }
 GroupSource.prototype = new Source();
 
@@ -5192,9 +5545,8 @@ function WebRTCUser(participant) {
         showName: false,
         showBorder: false,
         name: participant.username || '',
-        caption: participant.greeting || '',
-        bgColor: '#26A553',
-        fontColor: '#FFFFFF'
+        caption: participant.greeting || ''
+        // colors / background image of the overlay: GroupSource.overlayStyle (shared by all participants)
     };
     this.nameEditedByUser = false;
     this.captionEditedByUser = false;
