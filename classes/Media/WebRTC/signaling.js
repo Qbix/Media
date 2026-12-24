@@ -1,7 +1,6 @@
 const Q = require('Q');
 module.exports = function(socket, io, expressApp) {
-    var _debug = Q.Config.get(['Streams', 'webrtc', 'debug'], false);
-    var _debug = false;
+    var _debug = Q.Config.get(['Media', 'webrtc', 'debug'], false);
     var WebRTC =  Q.plugins.Media.WebRTC;
     var nspName = '/webrtc';
     var webrtcNamespace = io.of(nspName);
@@ -45,7 +44,7 @@ module.exports = function(socket, io, expressApp) {
                 socket.join(socketRoom, function () {
                     log(socket.id + ' now in rooms: ', socket.rooms);
                     io.of('/webrtc').in(socketRoom).allSockets().then(function (clients) {
-                        log('PARTICIPANTS IN THE ROOM', clients.length);
+                        log('PARTICIPANTS IN THE ROOM', clients.size);
                     });
                 })
 
@@ -296,7 +295,7 @@ module.exports = function(socket, io, expressApp) {
         if(!socketRoom) return;
         log('DISCONNECT', socket.id, socket.userPlatformId, 'Media/webrtc/' + roomId);
         io.of('/webrtc').in(socketRoom).allSockets().then(function (clients) {
-            log('PARTICIPANTS IN THE ROOM', clients.length);
+            log('PARTICIPANTS IN THE ROOM', clients.size);
 
             var streamName = 'Media/webrtc/' + roomId;
             
@@ -332,7 +331,9 @@ module.exports = function(socket, io, expressApp) {
                     console.log('DISCONNECT: fetchSockets failed', e);
                 });
 
-                if (clients.length > 0) {
+                //allSockets() returns a Set (has no .length); disconnected socket has already left the room here,
+                //so size is the number of remaining connections. Last participant left: room session ended
+                if (clients.size === 0) {
                     stream.setAttribute('endTime', +Date.now());
                     stream.save();
                     if ((stream.getAttribute('resumeClosed') == null || [false, "false"].includes(stream.getAttribute('resumeClosed'))) && (stream.getAttribute('closeManually') == null || [false, "false"].includes(stream.getAttribute('closeManually')))) {
