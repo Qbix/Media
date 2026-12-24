@@ -1873,7 +1873,7 @@
                 screen.participant = participant;
                 screen.isLocal = participant.isLocal;
                 participant.screens.push(screen);
-                if(screensharing) participant.screensharing = screensharing;
+                screen.screensharing = screensharing ? true : false;
 
                 var chatParticipantEl = screen.screenEl = document.createElement('DIV');
                 chatParticipantEl.className = 'Media_webrtc_chat-participant';
@@ -1990,18 +1990,20 @@
                 minimizeBtn.className = 'Media_webrtc_minimize-btn';
                 minimizeBtn.style.display = 'none';
                 minimizeBtn.innerHTML = '<img src="' + Q.url('{{Q}}/img/shrink.png') + '">';
-                if(screen.screensharing) screensBtns.appendChild(fullScreenBtn)
+                //screen objects can change their purpose (see swapScreensKeepingActive), so fullscreen button is always created
+                //and is shown/hidden by syncScreenPurposeClasses (via Media_webrtc_chat-active-screen-sharing class)
+                screen.videoScreen.fullScreenBtn = fullScreenBtn;
+                if(Q.info.isMobile) fullScreenBtn.style.display = 'none';
+                screensBtns.appendChild(fullScreenBtn)
                 screensBtns.appendChild(maximizeBtn)
                 screensBtns.appendChild(minimizeBtn)
                 chatParticipantName.appendChild(screensBtns);
 
-                if(screen.screensharing) {
-                    fullScreenBtn.addEventListener('click', function (e) {
-                        switchScreensMode('fullScreen', screen);
-                        e.preventDefault();
-                        e.stopPropagation();
-                    });
-                }
+                fullScreenBtn.addEventListener('click', function (e) {
+                    switchScreensMode('fullScreen', screen);
+                    e.preventDefault();
+                    e.stopPropagation();
+                });
 
                 maximizeBtn.addEventListener('click', function (e) {
                     switchScreensMode('maximizedStatic', screen);
@@ -2139,6 +2141,9 @@
                     log('attachVideoToScreen: regular', screenToAttach);
                 }
 
+                //screens don't exist yet (e.g. participant is reconnecting); track will be attached in onParticipantConnected
+                if (!screenToAttach) return null;
+
                 /* if (!screenToAttach) {
                     screenToAttach = createRoomScreen(participant);
                 } */
@@ -2176,14 +2181,28 @@
                         participant.screensByPorpose[screenToHide].moveAudioVisualization(participant.screensByPorpose[screenToShow]);
                     }
                     if (sourceScreen != participant.screensByPorpose[screenToShow]) {
-                        participant.screensByPorpose[screenToShow].videoTrack = sourceScreen.videoTrack;
-                        participant.screensByPorpose[screenToHide].videoTrack = hiddenScreen.videoTrack;
+                        //the screen objects changed their purpose, so their content (tracks) must be exchanged too.
+                        //Read both values before writing, otherwise one of the tracks gets lost
+                        let sourceVideoTrack = sourceScreen.videoTrack, hiddenVideoTrack = hiddenScreen.videoTrack;
+                        let sourceTracks = sourceScreen.tracks, hiddenTracks = hiddenScreen.tracks;
+                        //hiddenScreen (rendered) is now screenToShow and gets content of sourceScreen, and vice versa
+                        hiddenScreen.videoTrack = sourceVideoTrack;
+                        hiddenScreen.tracks = sourceTracks;
+                        sourceScreen.videoTrack = hiddenVideoTrack;
+                        sourceScreen.tracks = hiddenTracks;
+                        for (let t in hiddenScreen.tracks) hiddenScreen.tracks[t].parentScreen = hiddenScreen;
+                        for (let t in sourceScreen.tracks) sourceScreen.tracks[t].parentScreen = sourceScreen;
+                        if (hiddenScreen.videoTrack) hiddenScreen.videoTrack.parentScreen = hiddenScreen;
+                        if (sourceScreen.videoTrack) sourceScreen.videoTrack.parentScreen = sourceScreen;
                     }
 
                     participant.screensByPorpose.cameraScreen.screensharing = false;
                     participant.screensByPorpose.screensharingScreen.screensharing = true;
                     //participant.screensByPorpose.screensharingScreen.pendingScreensharing = participant.screensByPorpose.cameraScreen.pendingScreensharing = false;
                 }
+
+                //screens are removed when participant disconnects and are recreated when he connects again
+                if (!participant.screensByPorpose.cameraScreen || !participant.screensByPorpose.screensharingScreen) return;
 
                 //console.log('updateScreenAccordingToContent roomScreens', roomScreens.length)
                 if (viewMode != 'audio') {
@@ -2231,6 +2250,7 @@
 
                     for (let i = participant.screens.length - 1; i >= 0; i--) {
                         let screen = participant.screens[i];
+                        syncScreenPurposeClasses(screen);
                         if (!screen.screensharing) {
                             if (participant.localMediaControlsState.camera) {
 
@@ -2313,6 +2333,7 @@
                 if(track.kind == 'video') {
                     if(track.parentScreen != null) return null;
                     var trackParentScreen = attachVideoToScreen(track);
+                    if(!trackParentScreen) return null;
                     trackParentScreen.isActive = true;
                     //addScreenToCommonList(trackParentScreen);
                     log('newTrackAdded video', track, participant.screens.length, participant.isLocal);
@@ -2418,6 +2439,13 @@
                 if (!participant.screensByPorpose.cameraScreen) {
                     participant.screensByPorpose.cameraScreen = createRoomScreen(participant);
                 }
+                //when participant reconnects, his new tracks can arrive before screens are (re)created; attach them now
+                for (let t in participant.tracks) {
+                    let track = participant.tracks[t];
+                    if (track.kind != 'video' || track.parentScreen) continue;
+                    let trackParentScreen = attachVideoToScreen(track);
+                    if (trackParentScreen) trackParentScreen.isActive = true;
+                }
                 updateScreenAccordingToContent(participant);
                 /* if(participant.screens.length == 0) {
                     
@@ -2433,8 +2461,18 @@
             }
 
             function onParticipantDisconnected(participant) {
-                screensRendering.removeScreensByParticipant(participant, true);
-                //addScreenToCommonList(newScreen);
+                //remove all screens of participant, including hidden ones (not only rendered), and forget them in screensByPorpose,
+                //so nothing stale is left. If participant connects again (e.g. after connection loss), onParticipantConnected creates new screens
+                let screens = participant.screens.slice();
+                for (let s in screens) {
+                    let screen = screens[s];
+                    screen.removeAudioVisualization('video');
+                    screen.removeAudioVisualization('audio');
+                    if (screen.videoTrack && screen.videoTrack.parentScreen == screen) screen.videoTrack.parentScreen = null;
+                    screen.videoTrack = null;
+                    removeScreenFromCommonList(screen, true);
+                }
+                participant.screensByPorpose = {};
             }
 
             /**
@@ -2524,6 +2562,24 @@
                 var resizeTool = Q.Tool.from(screen.screenEl, "Q/resize");
                 if(resizeTool != null) {
                     //resizeTool.state.keepRatioBasedOnElement = videoEl;
+                }
+            }
+
+            /**
+             * Screen objects can change their purpose (camera <-> screensharing) when screens are swapped,
+             * so classes that depend on purpose must follow screen.screensharing.
+             * @method syncScreenPurposeClasses
+             * @param {Object} [screen]
+             */
+            function syncScreenPurposeClasses(screen) {
+                let isScreensharing = screen.screensharing == true;
+                let elements = [screen.screenEl, screen.videoScreen ? screen.videoScreen.screenEl : null, screen.audioScreen ? screen.audioScreen.screenEl : null];
+                for (let i in elements) {
+                    if (elements[i]) elements[i].classList.toggle('Media_webrtc_chat-active-screen-sharing', isScreensharing);
+                }
+                if (screen.isLocal && screen.screenEl) {
+                    screen.screenEl.classList.toggle('Media_webrtc_chat-local-screen-sharing', isScreensharing);
+                    updateLocalScreenClasses(screen);
                 }
             }
 
@@ -6718,6 +6774,18 @@
          * @method bindConferenceEvents
          */
         function bindConferenceEvents(webrtcSignalingLib) {
+            //stop() closes AudioContext of voice meter, so it can't be reused (replaceSource fails) when participant
+            //reconnects with the same participant object. Remove stopped meters so newTrackAdded creates new ones
+            function destroyVoiceMeters(participant) {
+                for(let i in participant.voiceMeterTools) {
+                    let voiceMeter = participant.voiceMeterTools[i];
+                    if(voiceMeter.state && voiceMeter.state.status != 'stopped') voiceMeter.stop();
+                    if(voiceMeter.element && voiceMeter.element.parentNode) voiceMeter.element.parentNode.removeChild(voiceMeter.element);
+                    if(voiceMeter.element) Q.Tool.remove(voiceMeter.element, true);
+                }
+                participant.voiceMeterTools = {};
+            }
+
             webrtcSignalingLib.event.on('log', function (params) {
                 appDebug.logInfo(params, true);
             });
@@ -6786,9 +6854,7 @@
                     });
                 }
 
-                for(let i in participant.voiceMeterTools) {
-                    participant.voiceMeterTools[i].stop();
-                }
+                destroyVoiceMeters(participant);
                     
                 if(Q.Audio.collection[_options.sounds.participantDisconnected]) {
                     log('play leave music 1', _options.sounds.participantDisconnected, this);
@@ -6816,9 +6882,7 @@
                 log('you left the room')
                 //screensRendering.removeParticipantsScreens();
                 screensRendering.onParticipantDisconnected(participant);
-                for(let i in participant.voiceMeterTools) {
-                    participant.voiceMeterTools[i].stop();
-                }
+                destroyVoiceMeters(participant);
             });
 
             webrtcSignalingLib.event.on('beforeDisconnect', function (e) {

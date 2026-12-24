@@ -2907,6 +2907,11 @@ Q.Media.WebRTCRoomClient = function app(options){
                 log('socket: participantConnected', participant);
                 socketParticipantConnected().initPeerConnection(participant);
             });
+            //server checks whether this connection is still alive when the same user joins the room again
+            //(from another device or after reloading the page); no answer means this connection is dead
+            socket.on('Media/webrtc/presencePing', function (msg, callback){
+                if(typeof callback === 'function') callback({sid: socket.id});
+            });
             socket.on('Media/webrtc/joined', function (msg, callback){
                 log('socket: Media/webrtc/joined', msg);
                 localParticipant.access = msg.access;
@@ -2968,8 +2973,21 @@ Q.Media.WebRTCRoomClient = function app(options){
                 }
             });
 
-            socket.on('disconnect', function (sid){
-                log('local participant disconnected');
+            var disconnectedAsStaleConnection = false;
+            socket.on('Media/webrtc/staleConnection', function (){
+                //server considered this connection dead (didn't answer presencePing in time) and is disconnecting it
+                disconnectedAsStaleConnection = true;
+            });
+
+            socket.on('disconnect', function (reason){
+                log('local participant disconnected', reason);
+                //socket.io client doesn't reconnect after server-side disconnect, so reconnect manually
+                //(onConnect sends Media/webrtc/joined with oldSids as on regular reconnection)
+                if(reason === 'io server disconnect' && disconnectedAsStaleConnection) {
+                    disconnectedAsStaleConnection = false;
+                    app.state = 'reconnecting';
+                    socket.connect();
+                }
             });
 
             socket.on('Media/webrtc/leave', function (){
@@ -4668,7 +4686,8 @@ Q.Media.WebRTCRoomClient = function app(options){
                 roomStartTime: options.roomStartTime,
                 roomPublisher: options.roomPublisher,
                 isiOS: _isiOS,
-                info: _localInfo
+                info: _localInfo,
+                presencePing: true //this client answers Media/webrtc/presencePing
             }, function (data) {
                 log('Media/webrtc/joined CB', data)
             });
@@ -6725,7 +6744,8 @@ Q.Media.WebRTCRoomClient = function app(options){
                     roomStartTime: options.roomStartTime, 
                     roomPublisher: options.roomPublisher, 
                     isiOS: _isiOS, 
-                    info: _localInfo
+                    info: _localInfo,
+                    presencePing: true //this client answers Media/webrtc/presencePing
                 });
                 localParticipant.sid = socket.id;
                 return;
