@@ -196,12 +196,11 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 break;
             }
         }
-        log('canvasComposer: removeScene: scenes.sources', sceneInstance.sources.length);
-
-        for (let r in sceneInstance.sources) {
-            videoComposer.removeSource(sceneInstance.sources[r], sceneInstance, true);
+        // releases global sources that were only on this scene
+        let sceneItems = sceneInstance.sceneItems.slice();
+        for (let i in sceneItems) {
+            removeSceneItem(sceneItems[i]);
         }
-        log('canvasComposer: removeScene: scenes.sources 2', sceneInstance.sources.length);        
     }
 
     function getScenes() {
@@ -259,25 +258,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             if(_scenes[s] == sceneInstance) sceneExists = true;
         }
         if(sceneExists) {
-            //pause all playing video/audio sources of previous scene
-            for (let i in _activeScene.sources) {
-                if(_activeScene.sources[i].sourceType == 'video' && _activeScene.sources[i].videoInstance) {
-                    _activeScene.sources[i].videoInstance.pause();
-                    _activeScene.sources[i].videoInstance.currentTime = 0;
-                } else if(_activeScene.sources[i].sourceType == 'audio' && _activeScene.sources[i].audioInstance) {
-                    _activeScene.audioSources[i].audioInstance.pause();
-                    _activeScene.audioSources[i].audioInstance.currentTime = 0;
-                }
-            }
-            for (let i in _activeScene.audioSources) {
-                if(_activeScene.audioSources[i].sourceType == 'audio' && _activeScene.audioSources[i].audioInstance) {
-                    _activeScene.audioSources[i].audioInstance.pause();
-                    _activeScene.audioSources[i].audioInstance.currentTime = 0;
-                } else if (_activeScene.audioSources[i].sourceType == 'webrtcaudio' && _activeScene.audioSources[i].mediaStreamTrack) {
-                    _activeScene.audioSources[i].mediaStreamTrack.enabled = false;
-                }
-                
-            }
             //currently only one webrtc group is possible in the scene, so we need to break loop
             for(let i in _activeScene.sources) {
                 if(_activeScene.sources[i].sourceType == 'group' && _activeScene.sources[i].groupType == 'webrtc') {
@@ -350,20 +330,9 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     }
                 }
             }
-             //play all playing video/audio sources of new scene
-            for (let i in _activeScene.sources) {
-                if(_activeScene.sources[i].sourceType != 'video') continue;
-                if(_activeScene.sources[i].videoInstance) {
-                    _activeScene.sources[i].videoInstance.play();
-                }
-            }
-            for (let i in _activeScene.audioSources) {
-                if(_activeScene.audioSources[i].sourceType == 'audio' && _activeScene.audioSources[i].audioInstance) {
-                    _activeScene.audioSources[i].audioInstance.play();
-                } else if (_activeScene.audioSources[i].sourceType == 'webrtcaudio' && _activeScene.audioSources[i].mediaStreamTrack) {
-                    if(_activeScene.audioSources[i].active)  _activeScene.audioSources[i].mediaStreamTrack.enabled = true;
-                }
-            }
+            // media/audio of global sources: pause what the new scene doesn't have, play what it has
+            // (a source on both scenes keeps playing)
+            syncScenePlayback();
             _eventDispatcher.dispatch('sceneSelected', {
                 prevActiveScene: prevSelectedScene,
                 activeSene: _activeScene
@@ -553,14 +522,13 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 return;
 
             } else if(newSource.sourceType == 'image') {
+                // global source: placed on scenes by addSceneItem (one SceneItem per scene)
                 log('addSource image')
 
                 var imageSource = new ImageSource();
                 imageSource.imageInstance = newSource.imageInstance;
                 imageSource.name = newSource.title;
-                scene.sources.splice(0, 0, imageSource)
-
-                scene.eventDispatcher.dispatch('sourceAdded', imageSource);
+                _sources.set(imageSource.id, imageSource);
 
                 return imageSource;
             } else if(newSource.sourceType == 'videoInput') {
@@ -583,11 +551,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 videoInputSource.mediaStream = stream;
                 videoInputSource.name = newSource.title;
                 videoInputSource.id = generateId();
-                videoInputSource.sceneId = scene.id;
                 videoInputSource.originalSize = newSource.originalSize;
                 videoInputSource.frameRate = newSource.frameRate;
                 videoInputSource.isScreensharing = newSource.screensharing;
-                scene.sources.splice(0, 0, videoInputSource);
+                _sources.set(videoInputSource.id, videoInputSource);
                 var playPromise = video.play();
                 if (playPromise !== undefined) {
                     playPromise.then(function() {
@@ -598,9 +565,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
                 if (videoInputSource.mediaStream.getAudioTracks().length != 0) {
                     log('addSource videoInput: add audio')
-                    audioComposer.addSource(videoInputSource, scene);
+                    audioComposer.addSource(videoInputSource);
                 }
-                scene.eventDispatcher.dispatch('sourceAdded', videoInputSource);
 
                 return videoInputSource;
             } else if(newSource.sourceType == 'imageBackground') {
@@ -666,7 +632,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 var videoSource = new VideoSource();
                 videoSource.videoInstance = video;
                 videoSource.name = newSource.title;
-                scene.sources.splice(0, 0, videoSource);
+                _sources.set(videoSource.id, videoSource);
                 var playPromise = video.play();
                 if (playPromise !== undefined) {
                     playPromise.then(function() {
@@ -675,8 +641,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                         if(failureCallback != null) failureCallback(error);
                     });
                 }
-                audioComposer.addSource(videoSource, scene);
-                scene.eventDispatcher.dispatch('sourceAdded', videoSource);
+                audioComposer.addSource(videoSource);
 
                 return videoSource;
             } else if(newSource.sourceType == 'videoBackground') {
@@ -784,126 +749,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
             }
             if(!doNotFireEvent) _activeScene.eventDispatcher.dispatch('sourceRemoved', source);
-        }
-
-        function moveSource(old_index, new_index) {
-            log('moveSource', old_index, new_index);
-            
-            if (new_index < 0) {
-                new_index = 0;
-            }
-            if (new_index >= _activeScene.sources.length) {
-                new_index = _activeScene.sources.length - 1;
-            }
-            _activeScene.sources.splice(new_index, 0, _activeScene.sources.splice(old_index, 1)[0]);
-            _activeScene.eventDispatcher.dispatch('sourceMoved');
-
-            return _activeScene.sources;
-        }
-
-        function moveSourceBackward(source) {
-            log('moveSourceBackward');
-            /*if(source.sourceType == 'group') {
-                var childItems = 0;
-                for(let i in _activeScene.sources) {
-                    if(_activeScene.sources[i].parentGroup == source) {
-                        childItems++;
-                    }
-                }
-                log('moveSourceBackward childItems', childItems);
-
-                for(let i in _activeScene.sources) {
-                    if(_activeScene.sources[i] == source) {
-                        log('moveForward ==', i);
-
-                        _activeScene.sources.splice(i + 1, 0, ...(_activeScene.sources.splice(i, childItems + 1)) );
-                        _activeScene.eventDispatcher.dispatch('sourceMoved');
-
-                        break;
-                    }
-                }
-                log('moveSourceBackward  _activeScene.sources',  _activeScene.sources);
-
-                return;
-            }*/
-            for(let i in _activeScene.sources) {
-                if(_activeScene.sources[i] == source) {
-                    log('moveForward ==', i);
-                    log('moveSourceBackward for', _activeScene.sources[i], source);
-                    let indexToInsert = parseInt(i) + 1;
-                    let childItems = 0;
-                    if(_activeScene.sources[i].parentGroup != null && _activeScene.sources[i].parentGroup != _activeScene.sources[indexToInsert].parentGroup) {
-                        break;
-                    } else if(_activeScene.sources[i].parentGroup != null && _activeScene.sources[i].parentGroup == _activeScene.sources[indexToInsert].parentGroup) {
-                        moveSource(i, indexToInsert + childItems);
-                        break;
-                    } /*else if(_activeScene.sources[indexToInsert] && _activeScene.sources[indexToInsert].sourceType == 'group') {
-                        for(let i in _activeScene.sources) {
-                            let groupToSkip = _activeScene.sources[indexToInsert].parentGroup != null ? _activeScene.sources[indexToInsert].parentGroup :  _activeScene.sources[indexToInsert];
-                            if(_activeScene.sources[i].parentGroup == groupToSkip) {
-                                childItems++;
-                            }
-                        }
-                    }*/
-                    moveSource(i, indexToInsert + childItems);
-                    break;
-                }
-            }
-        }
-
-        function moveSourceForward(source) {
-            log('moveSourceForward', source);
-            if(source.sourceType == 'group') {
-                var childItems = 0;
-                for(let i in _activeScene.sources) {
-                    if(_activeScene.sources[i].parentGroup == source) {
-                        childItems++;
-                    }
-                }
-                log('moveSourceForward childItems', childItems);
-
-                for(let i in _activeScene.sources) {
-                    if(_activeScene.sources[i] == source) {
-                        log('moveForward ==', i);
-
-                        _activeScene.sources.splice(i - (childItems + 1), 0, ...(_activeScene.sources.splice(i, childItems + 1)) );
-                        _activeScene.eventDispatcher.dispatch('sourceMoved');
-
-                        break;
-                    }
-                }
-                log('moveSourceForward  _activeScene.sources',  _activeScene.sources);
-
-                return;
-            }
-
-            for(let i in _activeScene.sources) {
-                log('moveSourceForward i', i);
-                log('moveSourceForward for', _activeScene.sources[i], source);
-
-                if(_activeScene.sources[i] == source) {
-                    let indexToInsert = parseInt(i) - 1;
-                    let childItems = 0;
-                    log('moveSourceForward for parentGroup', _activeScene.sources[i].parentGroup);
-
-                    /*if(_activeScene.sources[i].parentGroup == null && _activeScene.sources[indexToInsert] && _activeScene.sources[indexToInsert].parentGroup != null) {
-                        for(let i in _activeScene.sources) {
-                            if(_activeScene.sources[i].parentGroup ==  _activeScene.sources[indexToInsert].parentGroup) {
-                                childItems++;
-                            }
-                        }
-                        log('moveSourceForward for 1');
-
-                    } else*/
-                    if(_activeScene.sources[i].parentGroup != null && _activeScene.sources[indexToInsert] && _activeScene.sources[i].parentGroup == _activeScene.sources[indexToInsert]) {
-                        return;
-                    }
-                    log('moveSourceForward for childItems', childItems);
-
-                    moveSource(i, indexToInsert - childItems);
-                    break;
-                }
-            }
         }
 
         function showSource(source, excludeFromLayout) {
@@ -2424,76 +2269,60 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             _fpsData = 0;
         }, 1000) */
 
-        function drawImage(imageSource) {
-            var imageInstanse = imageSource.imageInstance || imageSource.canvas;
-            var width = imageInstanse.width;
-            var height = imageInstanse.height;
-
-
-            var scale = Math.max(_size.width / width, _size.height / height);
-            // get the top left position of the image
-            var x, y, outWidth, outHeight;
-            if(imageSource.rect._x != null) {
-                x = imageSource.rect._x;
-                y = imageSource.rect._y;
-                outWidth = imageSource.rect._width;
-                outHeight = imageSource.rect._height;
-            } else {
-                x = (_size.width / 2) - (width / 2) * scale;
-                y = (_size.height / 2) - (height / 2) * scale;
-                outWidth = width * scale;
-                outHeight = height * scale;
-                imageSource.rect.x = x;
-                imageSource.rect.y = y;
-                imageSource.rect.width = outWidth;
-                imageSource.rect.height = outHeight;
+        /**
+         * What to draw and where: a SceneItem draws its source's content at its own rect (drawRect: animated /
+         * scene-transition rect when there is one). Backgrounds, watermarks and reactions are not SceneItems
+         * yet and carry their rect themselves. Returns null when the rect is not known yet.
+         */
+        function drawTarget(itemOrSource, mediaWidth, mediaHeight) {
+            if (itemOrSource instanceof SceneItem) {
+                if (itemOrSource.rect == null || itemOrSource.rect._x == null) {
+                    if (!mediaWidth || !mediaHeight) return null;
+                    fitSceneItemToCanvas(itemOrSource);
+                }
+                let r = itemOrSource.drawRect;
+                return { source: itemOrSource.source, x: r.x, y: r.y, width: r.width, height: r.height };
             }
 
+            let source = itemOrSource, rect = source.rect;
+            if (rect._x == null) {
+                if (!mediaWidth || !mediaHeight) return null;
+                let scale = Math.max(_size.width / mediaWidth, _size.height / mediaHeight);
+                rect.x = (_size.width / 2) - (mediaWidth / 2) * scale;
+                rect.y = (_size.height / 2) - (mediaHeight / 2) * scale;
+                rect.width = mediaWidth * scale;
+                rect.height = mediaHeight * scale;
+            }
+            return { source: source, x: rect._x, y: rect._y, width: rect._width, height: rect._height };
+        }
+
+        function drawImage(itemOrSource) {
+            var source = itemOrSource instanceof SceneItem ? itemOrSource.source : itemOrSource;
+            var imageInstanse = source.imageInstance || source.canvas;
+            var target = drawTarget(itemOrSource, imageInstanse.width, imageInstanse.height);
+            if (!target) return;
+
             _inputCtx.save();
-            if(imageSource.opacity) {
-                _inputCtx.globalAlpha = imageSource.opacity;
+            if(source.opacity) {
+                _inputCtx.globalAlpha *= source.opacity;
             }
 
             _inputCtx.drawImage(imageInstanse,
-                x, y,
-                outWidth, outHeight);
+                target.x, target.y,
+                target.width, target.height);
             _inputCtx.restore();
 
         }
 
-        function drawVideo(videoSource) {
-
-            var videoOrImg = videoSource.videoInstance;
-
-            var width = videoOrImg.videoWidth;
-            var height = videoOrImg.videoHeight;
-
-            var scale = Math.max(_size.width / width, _size.height / height);
-
-            var x, y, outWidth, outHeight;
-            if(videoSource.rect._x != null) {
-                x = videoSource.rect._x;
-                y = videoSource.rect._y;
-                outWidth = videoSource.rect._width;
-                outHeight = videoSource.rect._height;
-            } else if (width != 0 && height != 0) {
-                x = (_size.width / 2) - (width / 2) * scale;
-                y = (_size.height / 2) - (height / 2) * scale;
-                outWidth = width * scale;
-                outHeight = height * scale;
-                videoSource.rect.x = x;
-                videoSource.rect.y = y;
-                videoSource.rect.width = outWidth;
-                videoSource.rect.height = outHeight;
-            } else {
-                return;
-            }
-
-            // get the top left position of the image
+        function drawVideo(itemOrSource) {
+            var source = itemOrSource instanceof SceneItem ? itemOrSource.source : itemOrSource;
+            var videoOrImg = source.videoInstance;
+            var target = drawTarget(itemOrSource, videoOrImg.videoWidth, videoOrImg.videoHeight);
+            if (!target) return;
 
             _inputCtx.drawImage(videoOrImg,
-                x, y,
-                outWidth, outHeight);
+                target.x, target.y,
+                target.width, target.height);
 
         }
 
@@ -2624,7 +2453,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
             //_inputCtx.clearRect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
 
-            _inputCtx.fillStyle = data.source.params.audioLayoutBgColor;
+            // the audio tile background is a setting of the group item (per scene), see GroupSceneItem.params
+            _inputCtx.fillStyle = data.parentGroup && data.parentGroup.params ? data.parentGroup.params.audioLayoutBgColor : 'rgba(255, 255, 255, 0)';
             _inputCtx.fillRect(data.drawRect.x, data.drawRect.y, data.drawRect.width, data.drawRect.height);
 
             //drawAudioVisualization(data);
@@ -3136,8 +2966,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             addSource: addSource,
             removeSource: removeSource,
             removeAdditionalSource: removeAdditionalSource,
-            moveSourceForward: moveSourceForward,
-            moveSourceBackward: moveSourceBackward,
             showSource: showSource,
             hideSource: hideSource,
             setWebrtcLayoutRect: setWebrtcLayoutRect,
@@ -3426,16 +3254,19 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 scene.webrtcAudioSources.splice(0, 0, newAudio)
                 return newAudio;
             }  else if(newSource.sourceType == 'audioInput') {
+                // global source: placed on scenes by addSceneItem; routed to the stream only while
+                // the scene on canvas has an unmuted SceneItem of it (syncScenePlayback)
                 log('addSource audio: if2')
 
                 var audioSource = new AudioInputSource();
+                audioSource.id = generateId();
+                audioSource.eventDispatcher = new EventSystem();
                 if (newSource.mediaStreamInstance) audioSource.addStream(newSource.mediaStreamInstance);
+                audioSource.routedToDest = audioSource.analyserNode != null; // addStream connects it to _dest
                 audioSource.name = newSource.title;
                 audioSource.scope = 'scene';
-                        
-                scene.sources.splice(0, 0, audioSource)
-                scene.eventDispatcher.dispatch('sourceAdded', audioSource);
-                return;
+                _sources.set(audioSource.id, audioSource);
+                return audioSource;
             } else if(newSource.sourceType == 'audio') {
                 log('addSource audio: if3')
                 var audio = document.createElement('audio');
@@ -3449,10 +3280,11 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 document.body.appendChild(audio);
 
                 var audioSource = new AudioSource();
+                audioSource.id = generateId();
                 audioSource.audioInstance = audio;
                 audioSource.name = newSource.title;
                 audioSource.scope = 'scene';
-                scene.sources.splice(0, 0, audioSource)
+                _sources.set(audioSource.id, audioSource);
                 let sourceNode = audioContext.createMediaElementSource(audioSource.audioInstance);
                 var gainNode = audioContext.createGain();
                 sourceNode.connect(gainNode);
@@ -3462,14 +3294,14 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 gainNode.connect(analyserNode);
                 analyserNode.connect(_dest);
 
-                if (getOptions().liveStreaming && getOptions().liveStreaming.localOutput) analyserNode.connect(audioContext.destination);
+                audioSource.localOutput = !!(getOptions().liveStreaming && getOptions().liveStreaming.localOutput);
+                if (audioSource.localOutput) analyserNode.connect(audioContext.destination);
                 audioSource.sourceNode = sourceNode;
                 audioSource.gainNode = gainNode;
                 audioSource.analyserNode = analyserNode;
+                audioSource.routedToDest = true;
                 audioSource.audioInstance.play();
 
-                log('addSource sources', scene.audioSources)
-                scene.eventDispatcher.dispatch('sourceAdded', audioSource);
                 return audioSource;
             } else if(newSource.sourceType == 'video') {
                 log('addSource audio: if4')
@@ -3482,34 +3314,59 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 analyserNode.fftSize = 512;
                 gainNode.connect(analyserNode);
                 analyserNode.connect(_dest);
-                if (getOptions().liveStreaming && getOptions().liveStreaming.localOutput && newSource.sourceType != 'videoInput') {
+                newSource.localOutput = !!(getOptions().liveStreaming && getOptions().liveStreaming.localOutput);
+                if (newSource.localOutput) {
                     analyserNode.connect(audioContext.destination);
                 }
                 newSource.audioSourceNode = source;
                 newSource.gainNode = gainNode;
                 newSource.analyserNode = analyserNode;
-                scene.videoAudioSources.splice(0, 0, newSource)
+                newSource.routedToDest = true;
 
-                //_eventDispatcher.dispatch('sourceAdded', newSource);
                 return newSource;
             }
 
         }
 
-        function removeSource(source) {
-            if (source.sourceType != 'video') {
-                for (let j in _activeScene.sources) {
-                    if (_activeScene.sources[j] == source) {
-                        _activeScene.sources.splice(j, 1);
-                    }
+        /**
+         * Connect/disconnect a global (non-WebRTC) audio source to the livestream mix (and to the local
+         * speakers when it was created with localOutput). Idempotent: the routed state is kept on the source,
+         * because AudioNode.disconnect(node) throws when the nodes are not connected.
+         */
+        function setSourceRouted(source, routed) {
+            if (!source.analyserNode || _dest == null) return;
+            if (routed && !source.routedToDest) {
+                source.analyserNode.connect(_dest);
+                if (source.localOutput) source.analyserNode.connect(audioContext.destination);
+                source.routedToDest = true;
+            } else if (!routed && source.routedToDest) {
+                try { source.analyserNode.disconnect(_dest); } catch (e) {}
+                if (source.localOutput) {
+                    try { source.analyserNode.disconnect(audioContext.destination); } catch (e) {}
                 }
-            } else {
-                for (let j in _activeScene.videoAudioSources) {
-                    if (_activeScene.videoAudioSources[j] == source) {
-                        _activeScene.videoAudioSources.splice(j, 1);
-                    }
-                }
+                source.routedToDest = false;
             }
+        }
+
+        // "play locally" of a global audio source; takes effect while the source is routed (on the scene on canvas)
+        function setSourceLocalOutput(source, localOutput) {
+            localOutput = !!localOutput;
+            if (!source.analyserNode || source.localOutput === localOutput) {
+                source.localOutput = localOutput;
+                return;
+            }
+            source.localOutput = localOutput;
+            if (!source.routedToDest) return;
+            if (localOutput) {
+                source.analyserNode.connect(audioContext.destination);
+            } else {
+                try { source.analyserNode.disconnect(audioContext.destination); } catch (e) {}
+            }
+        }
+
+        // releases the audio side of a global source that is no longer on any scene (see disposeSource)
+        function removeSource(source) {
+            setSourceRouted(source, false);
 
             if(source.mediaStream != null) {
                 let tracks = source.mediaStream.getTracks();
@@ -3518,7 +3375,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
             }
 
-            if(source.streamType == 'audioInput' && source.streams.length != 0) {
+            if(source.sourceType == 'audioInput' && source.streams.length != 0) {
                 for (let i in source.streams) {
                     let tracks = source.streams[i].mediaStream.getTracks();
                     for (let t in tracks) {
@@ -3526,8 +3383,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                     }
                 }
             }
-            if(source.audioInstance != null) source.audioInstance.pause();
-            muteSourceLocally(source);
+            if(source.audioInstance != null) {
+                source.audioInstance.pause();
+                if (source.audioInstance.parentNode) source.audioInstance.parentNode.removeChild(source.audioInstance);
+            }
         }
 
         function muteSource(source, localOutput) {
@@ -3837,6 +3696,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             addGlobalAudioSource: addGlobalAudioSource,
             addSource: addSource,
             removeSource: removeSource,
+            setSourceRouted: setSourceRouted,
+            setSourceLocalOutput: setSourceLocalOutput,
             muteSource: muteSource,
             unmuteSource: unmuteSource,
             muteSourceLocally: muteSourceLocally,
@@ -3844,37 +3705,75 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
     }());
 
+    const VISUAL_SOURCE_TYPES = ['image', 'video', 'videoInput'];
+    const AUDIO_SOURCE_TYPES = ['audio', 'audioInput'];
+
+    /**
+     * Put a source on a scene.
+     * newSource is either an existing Source (GroupSource, WebRTCStreamSource, or any source already in
+     * _sources: adds another SceneItem of it, e.g. the same image on a second scene), or a description
+     * ({sourceType, title, url | imageInstance | mediaStreamInstance, ...}) of a new source: the source is
+     * created once, registered in the global _sources, and a SceneItem of it is added to the scene.
+     * @param {object} [options] { scene, rect: {x, y, width, height}, onPlay, onError (video play() result) }
+     */
     async function addSceneItem(newSource, options = {}) {
         let scene = options.scene || _activeScene;
-        
+
         let relatedSource;
-        if (newSource instanceof GroupSource || newSource instanceof WebRTCStreamSource) {
+        if (newSource instanceof GroupSource || newSource instanceof WebRTCStreamSource || isRegisteredSource(newSource)) {
             relatedSource = newSource;
-        } else if (newSource.sourceType == 'webrtcGroup' || newSource.sourceType == 'image' || newSource.sourceType == 'video' || newSource.sourceType == 'videoInput') {
-            relatedSource = await videoComposer.addSource(newSource);
-        } else if (newSource.sourceType == 'audio' || newSource.sourceType == 'audioInput') {
+        } else if (newSource.sourceType == 'webrtcGroup' || VISUAL_SOURCE_TYPES.indexOf(newSource.sourceType) != -1) {
+            relatedSource = await videoComposer.addSource(newSource, options.onPlay, options.onError);
+        } else if (AUDIO_SOURCE_TYPES.indexOf(newSource.sourceType) != -1) {
             relatedSource = await audioComposer.addSource(newSource);
         }
+        if (!relatedSource) return null;
 
         let sceneItem;
-        if (newSource.sourceType == 'image') {
-            sceneItem = await addImage();
-        } else if (newSource.sourceType == 'video') {
-            sceneItem = await addVideo();
-        } else if (newSource.sourceType == 'videoInput') {
-            sceneItem = await addVideoInput();
-        } else if (newSource.sourceType == 'webrtcGroup' || relatedSource instanceof GroupSource) {
+        if (relatedSource.sourceType == 'webrtc') {
+            // participant tiles: created by the group's layout (createItem), which puts them in the group, not the scene
+            sceneItem = new SceneItem(relatedSource);
+        } else if (relatedSource instanceof GroupSource) {
             sceneItem = await addGroup();
-        } else if (newSource.sourceType == 'audioInput' || newSource.sourceType == 'audio') {
-            sceneItem = await addAudioOrAudioInput();
-            sceneItem.scene.eventDispatcher.dispatch('audioSourceAdded', { source: newSource });
-        } else if (newSource.sourceType == 'webrtc') {
-            sceneItem = new SceneItem(newSource);
+        } else if (VISUAL_SOURCE_TYPES.indexOf(relatedSource.sourceType) != -1) {
+            sceneItem = addVisualItem();
+        } else if (AUDIO_SOURCE_TYPES.indexOf(relatedSource.sourceType) != -1) {
+            sceneItem = addAudioItem();
+            scene.eventDispatcher.dispatch('audioSourceAdded', { source: relatedSource, sceneItem: sceneItem });
         }
 
+        if (sceneItem && sceneItem.scene) syncScenePlayback();
         _eventDispatcher.dispatch('sceneItemAdded', { sceneItem: sceneItem });
 
         return sceneItem;
+
+        function addVisualItem() {
+            let item = new SceneItem(relatedSource);
+            item.scene = scene;
+            item.rect = createSceneItemRect(item);
+            if (options.rect) {
+                item.updateRect(options.rect.width, options.rect.height, options.rect.x, options.rect.y);
+            } else {
+                fitSceneItemToCanvas(item);
+                // video size is known only after its metadata is loaded
+                let video = relatedSource.videoInstance;
+                if (item.rect._x == null && video) {
+                    video.addEventListener('loadedmetadata', function () { fitSceneItemToCanvas(item); }, { once: true });
+                }
+            }
+            scene.sceneItems.splice(0, 0, item); // index 0 = drawn on top
+            scene.eventDispatcher.dispatch('sourceAdded', item);
+            return item;
+        }
+
+        function addAudioItem() {
+            let item = new SceneItem(relatedSource);
+            item.scene = scene;
+            item.active = true; // audio SceneItem: active = unmuted in this scene
+            scene.sceneItems.splice(0, 0, item);
+            scene.eventDispatcher.dispatch('sourceAdded', item);
+            return item;
+        }
 
         function addGroup() {
             return new Promise(async function (resolve, reject) {
@@ -3890,6 +3789,166 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 videoComposer.updateWebRTCLayout(relatedSource);
                 resolve(webrtcGroupItem);
             });
+        }
+    }
+
+    function isRegisteredSource(source) {
+        return source != null && source.id != null && _sources.get(source.id) === source;
+    }
+
+    // native size of what a visual source shows, or null while it is not known yet (video metadata not loaded)
+    function sourceMediaSize(source) {
+        if (source.imageInstance) {
+            let w = source.imageInstance.naturalWidth || source.imageInstance.width, h = source.imageInstance.naturalHeight || source.imageInstance.height;
+            return w && h ? { width: w, height: h } : null;
+        }
+        if (source.videoInstance) {
+            let w = source.videoInstance.videoWidth, h = source.videoInstance.videoHeight;
+            return w && h ? { width: w, height: h } : null;
+        }
+        return null;
+    }
+
+    // default placement of a new visual SceneItem: cover the canvas, centered (as sources were placed before)
+    function fitSceneItemToCanvas(sceneItem) {
+        if (sceneItem.rect._x != null) return true;
+        let size = sourceMediaSize(sceneItem.source);
+        if (!size) return false;
+        let scale = Math.max(_size.width / size.width, _size.height / size.height);
+        sceneItem.updateRect(size.width * scale, size.height * scale,
+            (_size.width / 2) - (size.width / 2) * scale, (_size.height / 2) - (size.height / 2) * scale);
+        return true;
+    }
+
+    function findSceneItems(source) {
+        let items = [];
+        for (let s in _scenes) {
+            for (let i in _scenes[s].sceneItems) {
+                if (_scenes[s].sceneItems[i].source === source) items.push(_scenes[s].sceneItems[i]);
+            }
+        }
+        return items;
+    }
+
+    /**
+     * Remove a SceneItem from its scene. A global source (image, video, camera, audio) that is left on no
+     * scene is released (media stopped, removed from _sources). The WebRTC GroupSource is kept: it is shared
+     * and reused when a group is added again (tool.webrtcGroupSource).
+     */
+    function removeSceneItem(sceneItem) {
+        if (!sceneItem || !sceneItem.scene) return;
+        let scene = sceneItem.scene;
+        let index = scene.sceneItems.indexOf(sceneItem);
+        if (index == -1) return;
+        scene.sceneItems.splice(index, 1);
+
+        let source = sceneItem.source;
+        if (source instanceof GroupSource) {
+            source.linkedSceneItems.delete(sceneItem);
+        } else if (findSceneItems(source).length == 0) {
+            disposeSource(source);
+        }
+
+        scene.eventDispatcher.dispatch('sourceRemoved', sceneItem);
+        _eventDispatcher.dispatch('sceneItemRemoved', { sceneItem: sceneItem });
+        syncScenePlayback();
+    }
+
+    function disposeSource(source) {
+        if (VISUAL_SOURCE_TYPES.indexOf(source.sourceType) != -1) {
+            let video = source.videoInstance;
+            if (video) {
+                video.pause();
+                if (video.parentNode) video.parentNode.removeChild(video);
+            }
+            if (source.mediaStream) {
+                source.mediaStream.getTracks().forEach(function (track) { track.stop(); });
+            }
+        }
+        if (source.analyserNode || AUDIO_SOURCE_TYPES.indexOf(source.sourceType) != -1) {
+            audioComposer.removeSource(source); // disconnects from the mix, stops mic tracks / pauses audio
+        }
+        _sources.delete(source.id);
+    }
+
+    /**
+     * Move a SceneItem one place up (forward = toward index 0 = drawn on top) or down in its scene.
+     * The order of scene.sceneItems is the drawing order and the order of the editor's sources list.
+     */
+    function moveSceneItem(sceneItem, step) {
+        let scene = sceneItem && sceneItem.scene;
+        if (!scene) return;
+        let from = scene.sceneItems.indexOf(sceneItem);
+        let to = from + step;
+        if (from == -1 || to < 0 || to >= scene.sceneItems.length) return;
+        scene.sceneItems.splice(to, 0, scene.sceneItems.splice(from, 1)[0]);
+        scene.eventDispatcher.dispatch('sourceMoved', sceneItem);
+    }
+
+    function moveSceneItemForward(sceneItem) {
+        moveSceneItem(sceneItem, -1);
+    }
+
+    function moveSceneItemBackward(sceneItem) {
+        moveSceneItem(sceneItem, 1);
+    }
+
+    // visibility of a visual SceneItem in its own scene (other scenes' items of the same source are not affected)
+    function showSceneItem(sceneItem) {
+        sceneItem.active = true;
+        if (sceneItem.scene) {
+            sceneItem.scene.updateVisualSourcesOrdering();
+            sceneItem.scene.eventDispatcher.dispatch('sourceShowed', sceneItem);
+        }
+    }
+
+    function hideSceneItem(sceneItem) {
+        sceneItem.active = false;
+        if (sceneItem.scene) sceneItem.scene.eventDispatcher.dispatch('sourceHidden', sceneItem);
+    }
+
+    // audio of an audio SceneItem in its own scene: active = unmuted
+    function muteSceneItem(sceneItem) {
+        sceneItem.active = false;
+        syncScenePlayback();
+    }
+
+    function unmuteSceneItem(sceneItem) {
+        sceneItem.active = true;
+        syncScenePlayback();
+    }
+
+    /**
+     * Global sources play only while the scene on canvas has them: media files of other scenes are paused
+     * and rewound, and audio is routed to the stream only from SceneItems of the active scene
+     * (audio items: unless muted). A source that is on both the old and the new scene keeps playing.
+     */
+    function syncScenePlayback() {
+        let itemsOnCanvas = new Map();
+        for (let i in _activeScene.sceneItems) {
+            let item = _activeScene.sceneItems[i];
+            if (item.source) itemsOnCanvas.set(item.source, item);
+        }
+
+        for (let [id, source] of _sources) {
+            let isVisual = VISUAL_SOURCE_TYPES.indexOf(source.sourceType) != -1;
+            let isAudio = AUDIO_SOURCE_TYPES.indexOf(source.sourceType) != -1;
+            if (!isVisual && !isAudio) continue;
+
+            let item = itemsOnCanvas.get(source);
+            let media = source.sourceType == 'video' ? source.videoInstance : (source.sourceType == 'audio' ? source.audioInstance : null);
+            if (media) {
+                if (item && media.paused) {
+                    let playPromise = media.play();
+                    if (playPromise) playPromise.catch(function (e) { log('syncScenePlayback: play failed', e); });
+                } else if (!item && (!media.paused || media.currentTime != 0)) {
+                    media.pause();
+                    media.currentTime = 0;
+                }
+            }
+            if (source.analyserNode) {
+                audioComposer.setSourceRouted(source, !!item && (isVisual || item.active !== false));
+            }
         }
     }
 
@@ -4161,6 +4220,14 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         selectScene: selectScene,
         getActiveScene: getActiveScene,
         addSceneItem: addSceneItem,
+        removeSceneItem: removeSceneItem,
+        moveSceneItemForward: moveSceneItemForward,
+        moveSceneItemBackward: moveSceneItemBackward,
+        showSceneItem: showSceneItem,
+        hideSceneItem: hideSceneItem,
+        muteSceneItem: muteSceneItem,
+        unmuteSceneItem: unmuteSceneItem,
+        findSceneItems: findSceneItems,
         getSources: getSources
     }
 }
@@ -4170,7 +4237,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 function GroupSceneItem(sourceInstance, sceneId, tool) {
     const thisInstance = this;
     sourceInstance.linkSceneItem(this);
+    this.id = generateId();
     this.source = sourceInstance;
+    this.scene = null;
+    this.active = true;
     this.items = new Map();
     this.sceneId = sceneId;
     this.currentLayout = null;
@@ -4199,22 +4269,22 @@ function GroupSceneItem(sourceInstance, sceneId, tool) {
         },
         set x(value) {
             this._x = value;
-            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            if (thisInstance.eventDispatcher != null) thisInstance.eventDispatcher.dispatch('rectChanged');
             this.updateGroupLayout();
         },
         set y(value) {
             this._y = value;
-            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            if (thisInstance.eventDispatcher != null) thisInstance.eventDispatcher.dispatch('rectChanged');
             this.updateGroupLayout();
         },
         set width(value) {
             this._width = value;
-            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            if (thisInstance.eventDispatcher != null) thisInstance.eventDispatcher.dispatch('rectChanged');
             this.updateGroupLayout();
         },
         set height(value) {
             this._height = value;
-            if (sourceInstance.eventDispatcher != null) sourceInstance.eventDispatcher.dispatch('rectChanged');
+            if (thisInstance.eventDispatcher != null) thisInstance.eventDispatcher.dispatch('rectChanged');
             this.updateGroupLayout();
         },
         get x() { return this._x; },
@@ -4385,6 +4455,7 @@ function SceneItem(source) {
     this.id = generateId();
     this.key = null;
     this.source = source;
+    this.scene = null;          // set for items placed directly on a scene; participant tiles belong to parentGroup
     this.active = true;
     this.rect = null;
     this.parentGroup = null;
@@ -4501,11 +4572,45 @@ function SceneItem(source) {
         if (p >= 1) this.anim = null;
     }
 
-    this.params = {
-        captionBgColor: '#26A553',
-        captionFontColor: '#FFFFFF',
-        displayVideo: 'cover',
-        flip: source.participant.isLocal ? true : false
+    // per-scene settings of this item; how the source's own content is drawn is in source.params
+    this.params = {};
+}
+
+/**
+ * Set the item's rect in one go (one 'rectChanged'), e.g. from the editor's size/position inputs.
+ * For items whose rect was made by createSceneItemRect.
+ */
+SceneItem.prototype.updateRect = function (width, height, x, y) {
+    if (!this.rect) this.rect = createSceneItemRect(this);
+    this.rect._width = width;
+    this.rect._height = height;
+    this.rect._x = x;
+    this.rect._y = y;
+    if (this.eventDispatcher != null) this.eventDispatcher.dispatch('rectChanged');
+};
+
+/**
+ * Model rect of a standalone visual SceneItem (image/video/camera). The object stays the same for the
+ * item's lifetime (the editor compares rects by identity); setting x/y/width/height dispatches the
+ * item's 'rectChanged'. _x/_y/_width/_height are the raw values (null until the item is first placed).
+ */
+function createSceneItemRect(sceneItem) {
+    function changed() {
+        if (sceneItem.eventDispatcher != null) sceneItem.eventDispatcher.dispatch('rectChanged');
+    }
+    return {
+        _x: null,
+        _y: null,
+        _width: null,
+        _height: null,
+        get x() { return this._x; },
+        set x(value) { this._x = value; changed(); },
+        get y() { return this._y; },
+        set y(value) { this._y = value; changed(); },
+        get width() { return this._width; },
+        set width(value) { this._width = value; changed(); },
+        get height() { return this._height; },
+        set height(value) { this._height = value; changed(); }
     };
 }
 
@@ -5121,9 +5226,9 @@ function WebRTCUser(participant) {
 }
 
 
-function LayoutManager(webrtcGroupSource) {
+function LayoutManager(groupSceneItem) {  // the GroupSceneItem whose rect/params the layouts are generated for
     var _layoutManagerContext = this;
-    var _webrtcGroupSource = webrtcGroupSource;
+    var _groupSceneItem = groupSceneItem;
     this.currentRects = [];
     this.basicGridRects = [];
     this.currentGenerator = null;
@@ -5131,36 +5236,36 @@ function LayoutManager(webrtcGroupSource) {
     var _size = {width:1920, height: 1080};
 
     this.layoutGenerator = function (layoutName, numberOfRects) {
-        //log('layoutGenerator', layoutName, _webrtcGroupSource.rect)
+        //log('layoutGenerator', layoutName, _groupSceneItem.rect)
 
         var layouts = {
             tiledStreamingLayout: function (container, count) {
                 //var size = {parentWidth: _size.width, parentHeight: _size.height};
-                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                var size = { parentWidth: _groupSceneItem.rect.width, parentHeight: _groupSceneItem.rect.height, x: _groupSceneItem.rect.x, y: _groupSceneItem.rect.y };
                 return tiledStreamingLayout(size, count);
             },
             screenSharing: function (container, count) {
-                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                var size = { parentWidth: _groupSceneItem.rect.width, parentHeight: _groupSceneItem.rect.height, x: _groupSceneItem.rect.x, y: _groupSceneItem.rect.y };
 
                 return screenSharingLayout(count, size, true);
             },
             sideScreenSharing: function (container, count) {
-                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                var size = { parentWidth: _groupSceneItem.rect.width, parentHeight: _groupSceneItem.rect.height, x: _groupSceneItem.rect.x, y: _groupSceneItem.rect.y };
 
                 return sideScreenSharingLayout(count, size);
             },
             floatingScreenSharing: function (container, count) {
-                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                var size = { parentWidth: _groupSceneItem.rect.width, parentHeight: _groupSceneItem.rect.height, x: _groupSceneItem.rect.x, y: _groupSceneItem.rect.y };
 
                 return floatingScreenSharingLayout(count, size);
             },
             audioScreenSharing: function (container, count) {
-                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                var size = { parentWidth: _groupSceneItem.rect.width, parentHeight: _groupSceneItem.rect.height, x: _groupSceneItem.rect.x, y: _groupSceneItem.rect.y };
 
                 return audioScreenSharingLayout(count, size, true);
             },
             loudestFullScreen: function (container, count) {
-                var size = { parentWidth: _webrtcGroupSource.rect.width, parentHeight: _webrtcGroupSource.rect.height, x: _webrtcGroupSource.rect.x, y: _webrtcGroupSource.rect.y };
+                var size = { parentWidth: _groupSceneItem.rect.width, parentHeight: _groupSceneItem.rect.height, x: _groupSceneItem.rect.x, y: _groupSceneItem.rect.y };
 
                 return audioScreenSharingLayout(count, size, true);
             }
@@ -5168,11 +5273,11 @@ function LayoutManager(webrtcGroupSource) {
 
         /*function getCurrentLayoutRects() {
             var actualLayoutRects = [];
-            for (let i in _webrtcGroupSource.sources) {
-                if (_webrtcGroupSource.sources[i].sourceType != 'webrtc') continue;
+            for (let i in _groupSceneItem.sources) {
+                if (_groupSceneItem.sources[i].sourceType != 'webrtc') continue;
                 actualLayoutRects.push({
                     key: actualLayoutRects.length,
-                    rect: _webrtcGroupSource.sources[i].rect
+                    rect: _groupSceneItem.sources[i].rect
                 });
             }
             return actualLayoutRects;
@@ -5194,11 +5299,11 @@ function LayoutManager(webrtcGroupSource) {
                     });
                 }
             } else {
-                for (let i in _webrtcGroupSource.sources) {
-                    if (_webrtcGroupSource.sources[i].sourceType != 'webrtc' || !_webrtcGroupSource.sources[i].active) continue;
+                for (let i in _groupSceneItem.sources) {
+                    if (_groupSceneItem.sources[i].sourceType != 'webrtc' || !_groupSceneItem.sources[i].active) continue;
                     actualLayoutRects.push({
                         key: i,
-                        rect: _webrtcGroupSource.sources[i].rect
+                        rect: _groupSceneItem.sources[i].rect
                     });
                 }
             }
@@ -5369,9 +5474,9 @@ function LayoutManager(webrtcGroupSource) {
             function simpleGrid(count, size, perRow, rowsNum) {
                 //log('simpleGrid', size, count);
                 var rects = [];
-                var innerMargin = _webrtcGroupSource.params.tiledLayoutInnerMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutInnerMargins) : 0;
-                var outerHorizontalMargin = _webrtcGroupSource.params.tiledLayoutOuterHorizontalMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutOuterHorizontalMargins) : 0;
-                var outerVerticalMargin = _webrtcGroupSource.params.tiledLayoutOuterVerticalMargins != null ? parseInt(_webrtcGroupSource.params.tiledLayoutOuterVerticalMargins) : 0;
+                var innerMargin = _groupSceneItem.params.tiledLayoutInnerMargins != null ? parseInt(_groupSceneItem.params.tiledLayoutInnerMargins) : 0;
+                var outerHorizontalMargin = _groupSceneItem.params.tiledLayoutOuterHorizontalMargins != null ? parseInt(_groupSceneItem.params.tiledLayoutOuterHorizontalMargins) : 0;
+                var outerVerticalMargin = _groupSceneItem.params.tiledLayoutOuterVerticalMargins != null ? parseInt(_groupSceneItem.params.tiledLayoutOuterVerticalMargins) : 0;
 
                 var rectHeight;
                 var rectWidth = ((size.parentWidth - (innerMargin * (perRow - 1)) - (outerHorizontalMargin * 2)) / perRow);

@@ -1192,9 +1192,14 @@
                         this._sourceInstance = null;
                     }
 
-                    var VisualListItem = function (source) {
-                        var sourceInstance = this;
+                    // list item of a standalone visual SceneItem (image, video, camera) of this scene.
+                    // Watermarks/reactions (overlay list) are not SceneItems yet: they are passed as the source itself.
+                    var VisualListItem = function (sceneItemOrOverlaySource) {
+                        var listItemInstance = this;
+                        var isSceneItem = sceneItemOrOverlaySource.source != null;
+                        var source = isSceneItem ? sceneItemOrOverlaySource.source : sceneItemOrOverlaySource;
                         this.listType = 'visual';
+                        this.sceneItemInstance = isSceneItem ? sceneItemOrOverlaySource : null;
                         this._sourceInstance = source;
                         this._title = source.title ? source.title : (source.name != null ? source.name : source.sourceType);
                         this.remove = function () {
@@ -1207,35 +1212,28 @@
                                 }
                             }
                         };
+                        // still on this scene
                         this.isActive = function() {
-                            log('isActive', this)
-                            var sources = _scene.sceneInstance.sources;
-                            sources = sources.concat(_scene.sceneInstance.overlaySources)
-                            log('isActive: sources', sources)
-
-                            for(let s in sources) {
-
-                                if(sources[s] == sourceInstance._sourceInstance) {
-                                    log('isActive active')
-
-                                    return true;
-                                }
-                            }
-                            log('isActive inactive')
-
-                            return false;
+                            if (!isSceneItem) return _scene.sceneInstance.overlaySources.indexOf(source) != -1;
+                            return _scene.sceneInstance.sceneItems.indexOf(listItemInstance.sceneItemInstance) != -1;
                         };
+                        // visibility is per scene: other scenes' items of the same source keep theirs
                         this.show = function() {
-                            tool.canvasComposer.videoComposer.showSource(this.sourceInstance);
-
-                            //this.sourceInstance.active = true;
-                            this.switchVisibilityIcon(true);
+                            if (isSceneItem) {
+                                tool.canvasComposer.showSceneItem(listItemInstance.sceneItemInstance);
+                            } else {
+                                tool.canvasComposer.videoComposer.showSource(source);
+                            }
+                            listItemInstance.switchVisibilityIcon(true);
                             syncList();
                         };
                         this.hide = function() {
-                            tool.canvasComposer.videoComposer.hideSource(this.sourceInstance);
-                            //this.sourceInstance.active = false;
-                            this.switchVisibilityIcon(false);
+                            if (isSceneItem) {
+                                tool.canvasComposer.hideSceneItem(listItemInstance.sceneItemInstance);
+                            } else {
+                                tool.canvasComposer.videoComposer.hideSource(source);
+                            }
+                            listItemInstance.switchVisibilityIcon(false);
                             syncList();
                         };
                         this.switchVisibilityIcon = function (visibility) {
@@ -1246,17 +1244,17 @@
                             }
                         };
                         this.toggle = function() {
-                            if(sourceInstance.sourceInstance.active == true) {
-                                sourceInstance.hide();
+                            if((isSceneItem ? listItemInstance.sceneItemInstance : source).active == true) {
+                                listItemInstance.hide();
                             } else {
-                                sourceInstance.show();
+                                listItemInstance.show();
                             }
                         };
 
                         this.unmute = function() {
                             log('mute')
 
-                            sourceInstance.sourceInstance.audioSource.active = true;
+                            listItemInstance.sourceInstance.audioSource.active = true;
                             if(this._sourceInstance.sourceType == 'webrtc' && this._sourceInstance.participant.isLocal) {
                                 tool.webrtcSignalingLib.localMediaControls.enableAudio({ triggeredByUserAction: true });
                             } else {
@@ -1268,7 +1266,7 @@
                         };
                         this.mute = function() {
                             log('mute')
-                            sourceInstance.sourceInstance.audioSource.active = true;
+                            listItemInstance.sourceInstance.audioSource.active = true;
                             if(this._sourceInstance.sourceType == 'webrtc' && this._sourceInstance.participant.isLocal) {
                                 tool.webrtcSignalingLib.localMediaControls.disableAudio();
                             } else {
@@ -1286,10 +1284,10 @@
                             }
                         };
                         this.toggleAudio = function() {
-                            if(sourceInstance.sourceInstance.audioSource.active == true) {
-                                sourceInstance.mute();
+                            if(listItemInstance.sourceInstance.audioSource.active == true) {
+                                listItemInstance.mute();
                             } else {
-                                sourceInstance.unmute();
+                                listItemInstance.unmute();
                             }
                         };
                         this.params = {
@@ -1336,13 +1334,13 @@
                                 itemElControlLocalControls.appendChild(cameraBtnCon);
 
                                 //if (!Q.info.useTouchEvents) {
-                                    sourceInstance.videoSettingsPopup = new PopupDialog(cameraBtn, {
+                                    listItemInstance.videoSettingsPopup = new PopupDialog(cameraBtn, {
                                         className: 'live-editor-participants-item-camera-btn-popup',
                                         content: _videoTool.videoinputListEl
                                     })
                                 //}
 
-                                sourceInstance.cameraBtnIcon = cameraBtnIcon;
+                                listItemInstance.cameraBtnIcon = cameraBtnIcon;
                             }
                             
                             var microphoneBtnCon = document.createElement('DIV');
@@ -1357,11 +1355,11 @@
                             microphoneBtnCon.appendChild(microphoneBtnIcon);
                             itemElControlLocalControls.appendChild(microphoneBtnCon);
                             //if (!Q.info.useTouchEvents) {
-                                sourceInstance.audioSettingsPopup = new PopupDialog(microphoneBtn, {
+                                listItemInstance.audioSettingsPopup = new PopupDialog(microphoneBtn, {
                                     content: [_audioTool.audioOutputListEl, _audioTool.audioinputListEl]
                                 })
                             //}
-                            sourceInstance.microphoneBtnIcon = microphoneBtnIcon;          
+                            listItemInstance.microphoneBtnIcon = microphoneBtnIcon;          
                         }
 
                         if (source.sourceType == 'video' || source.sourceType == 'audio') {
@@ -1414,15 +1412,14 @@
                         this.itemEl = itemEl;
                         this.titleEl = itemElText;
                         this.itemEl.addEventListener('click', function () {
-                            log('sourceInstance.sourceInstance', sourceInstance.sourceInstance.sourceType);
-                            selectSource(sourceInstance);
+                            selectSource(listItemInstance);
 
                             //optionsColumn.update();
                         })
 
                         this.itemEl.addEventListener('contextmenu', function (e) {
                             /*e.preventDefault();
-                            selectSource(sourceInstance);
+                            selectSource(listItemInstance);
                             optionsColumn.update();
                             contextMenu('visualSource').show(e);*/
                         })
@@ -1445,9 +1442,12 @@
                         }
                     });
 
-                    var AudioListItem = function (source) {
-                        var sourceInstance = this;
+                    // list item of an audio SceneItem (audio file, audio input) of this scene
+                    var AudioListItem = function (sceneItem) {
+                        var listItemInstance = this;
+                        var source = sceneItem.source;
                         this.listType = 'audio';
+                        this.sceneItemInstance = sceneItem;
                         this._sourceInstance = source;
                         this._title = source.title ? source.title : (source.name != null ? source.name : source.sourceType);
                         this.remove = function () {
@@ -1460,50 +1460,20 @@
                                 }
                             }
                         };
+                        // still on this scene
                         this.isActive = function() {
-                            log('isActive', this)
-                            var currentitem = this;
-                            var sources = _scene.sceneInstance.sources;
-                            log('isActive active', sources)
-
-                            for(let s in sources) {
-                                log('isActive for', sources[s], currentitem._sourceInstance)
-
-                                if(sources[s] == currentitem._sourceInstance) {
-                                    log('isActive active')
-
-                                    return true;
-                                }
-                            }
-                            log('isActive inactive')
-
-                            return false;
+                            return _scene.sceneInstance.sceneItems.indexOf(listItemInstance.sceneItemInstance) != -1;
                         };
+                        // muting is per scene (the SceneItem's active flag); the source plays in the stream
+                        // only while the scene on canvas has an unmuted item of it
                         this.unmute = function() {
-                            log('mute')
-
-                            this._sourceInstance.active = true;
-                            if(this._sourceInstance.sourceType == 'webrtcaudio' && this._sourceInstance.participant.isLocal) {
-                                log('mute turn mic on')
-                                tool.webrtcSignalingLib.localMediaControls.enableAudio({ triggeredByUserAction: true });
-                            } else {
-                                tool.canvasComposer.audioComposer.unmuteSource(this._sourceInstance, this._sourceInstance.sourceType == 'audio' ? true : false);
-                                this.switchAudioActivenessIcon(true);
-                                syncList();
-                            }
-                            
+                            tool.canvasComposer.unmuteSceneItem(listItemInstance.sceneItemInstance);
+                            listItemInstance.switchAudioActivenessIcon(true);
+                            syncList();
                         };
                         this.mute = function() {
-                            log('mute')
-                            this._sourceInstance.active = false;
-                            if(this._sourceInstance.sourceType == 'webrtcaudio' && this._sourceInstance.participant.isLocal) {
-                                log('mute turn mic off')
-                                tool.webrtcSignalingLib.localMediaControls.disableAudio();
-                            } else {
-                                tool.canvasComposer.audioComposer.muteSource(this._sourceInstance, this._sourceInstance.sourceType == 'audio' ? true : false);
-                                this.switchAudioActivenessIcon(false);
-                            }
-                            
+                            tool.canvasComposer.muteSceneItem(listItemInstance.sceneItemInstance);
+                            listItemInstance.switchAudioActivenessIcon(false);
                             syncList();
                         };
                         this.switchAudioActivenessIcon = function (activeness) {
@@ -1514,10 +1484,10 @@
                             }
                         };
                         this.toggleAudio = function() {
-                            if(sourceInstance._sourceInstance.active == true) {
-                                sourceInstance.mute();
+                            if(listItemInstance.sceneItemInstance.active == true) {
+                                listItemInstance.mute();
                             } else {
-                                sourceInstance.unmute();
+                                listItemInstance.unmute();
                             }
                         };
                         this.params = {
@@ -1576,17 +1546,14 @@
                         this.itemEl = itemEl;
                         this.titleEl = itemElText;
                         this.itemEl.addEventListener('click', function () {
-                            log('sourceInstance.sourceInstance', sourceInstance.sourceInstance.sourceType);
-                            selectSource(sourceInstance);
+                            selectSource(listItemInstance);
 
                             //optionsColumn.update();
                         })
                         itemElAudioActiveness.addEventListener('click', this.toggleAudio)
 
                         this._sourceInstance.on('nameChanged', function (newName) {
-                            log('nameChanged set', this._sourceInstance)
-
-                            sourceInstance.title = newName;
+                            listItemInstance.title = newName;
                         })
                     }
 
@@ -1616,13 +1583,10 @@
                             sceneItemInstance: groupSceneItem,
                             _sourceInstance: groupSceneItem.source,
                             get sourceInstance() {return this._sourceInstance;},
+                            // the group item is still on its scene (the GroupSource itself is shared and stays in the global list)
                             isActive: function () {
-                                log('ParticipantsList: isActive', this)
-                                let listInstance = this;
-                                var sources = tool.canvasComposer.getSources();
-                                log('ParticipantsList: isActive: sources', sources)
-
-                                return sources.has(listInstance.sourceInstance.id);
+                                let scene = this.sceneItemInstance.scene;
+                                return scene != null && scene.sceneItems.indexOf(this.sceneItemInstance) != -1;
                             }
                             
                         };
@@ -2371,8 +2335,6 @@
                                     addItem(participantsList.getWebrtcGroupListItem());
                                 } else if (sceneItems[s].source.sourceType == 'video' || sceneItems[s].source.sourceType == 'videoInput' || sceneItems[s].source.sourceType == 'image') {
                                     var listItem = new VisualListItem(sceneItems[s]);
-                                    listItem.sceneItemInstance = sceneItems[s];
-                                    listItem.sourceInstance = sceneItems[s].source;
                                     log('visual: syncList add', listItem);
                                     if (sceneItems[s].active === true) {
                                         listItem.switchVisibilityIcon(true);
@@ -2580,14 +2542,14 @@
 
                     function addVideoInputSource(e) {
                         log('addVideoInputSource', e);
-                        tool.canvasComposer.videoComposer.addSource({
+                        return tool.canvasComposer.addSceneItem({
                             sourceType: 'videoInput',
                             title: e.name,
                             mediaStreamInstance: e.stream,
                             originalSize: e.originalSize,
                             frameRate: e.frameRate,
                             screensharing: e.screensharing
-                        });
+                        }, { scene: _scene.sceneInstance });
                     }
 
                     function addImageSource(e) {
@@ -2600,11 +2562,11 @@
                             img.src = e;
                             img.className = 'Q_no_lazyload';
                             img.onload = function () {
-                                tool.canvasComposer.videoComposer.addSource({
+                                tool.canvasComposer.addSceneItem({
                                     sourceType: 'image',
                                     title: title,
                                     imageInstance: img,
-                                });
+                                }, { scene: _scene.sceneInstance });
                             };
                         } else {
                             var tgt = e.target || window.event.srcElement,
@@ -2615,11 +2577,11 @@
                                 img.src = fileReader.result;
                                 img.className = 'Q_no_lazyload';
                                 img.onload = function () {
-                                    tool.canvasComposer.videoComposer.addSource({
+                                    tool.canvasComposer.addSceneItem({
                                         sourceType: 'image',
                                         title: files[0].name,
                                         imageInstance: img,
-                                    });
+                                    }, { scene: _scene.sceneInstance });
                                 };
 
                             }
@@ -2637,29 +2599,27 @@
 
                             var pathhInfo = e.split('/');
                             var title = pathhInfo[pathhInfo.length - 1];
-                            tool.canvasComposer.videoComposer.addSource({
+                            tool.canvasComposer.addSceneItem({
                                 sourceType: 'video',
                                 title: title,
                                 url: e,
-                            });
+                            }, { scene: _scene.sceneInstance });
                         } else {
                             var tgt = e.target || window.event.srcElement,
                                 files = tgt.files;
 
                             let url = window.URL.createObjectURL(files[0]);
 
-                            tool.canvasComposer.videoComposer.addSource({
+                            tool.canvasComposer.addSceneItem({
                                 sourceType: 'video',
                                 title: files[0].name,
                                 url: url,
-                            },
-                                null,
-                                function () {
-                                    
-                                },
-                                function (e) {
+                            }, {
+                                scene: _scene.sceneInstance,
+                                onError: function (e) {
                                     Q.alert(e.message, { title: 'Error while loading file' })
-                                });
+                                }
+                            });
                         }
                     }
 
@@ -2681,11 +2641,11 @@
                         if(typeof e == 'string') {
                             var pathhInfo = e.split('/');
                             var title = pathhInfo[0] + '//.../' + pathhInfo[pathhInfo.length - 1];
-                            tool.canvasComposer.audioComposer.addSource({
+                            tool.canvasComposer.addSceneItem({
                                 sourceType: 'audio',
                                 title: title,
                                 url: e,
-                            });
+                            }, { scene: _scene.sceneInstance });
                         } else {
                             var tgt = e.target || window.event.srcElement,
                                 files = tgt.files;
@@ -2693,22 +2653,22 @@
 
                             let url = window.URL.createObjectURL(files[0]);
 
-                            tool.canvasComposer.audioComposer.addSource({
+                            tool.canvasComposer.addSceneItem({
                                 sourceType: 'audio',
                                 title: files[0].name,
                                 url: url,
-                            });
+                            }, { scene: _scene.sceneInstance });
 
                         }
                     }
 
                     function addAudioInputSource(e) {
                         log('addAudioInputSource', e);
-                        tool.canvasComposer.audioComposer.addSource({
+                        return tool.canvasComposer.addSceneItem({
                             sourceType: 'audioInput',
                             title: e.name,
                             mediaStreamInstance: e.stream
-                        });
+                        }, { scene: _scene.sceneInstance });
                     }
 
                     function hideResizingElement() {
@@ -2913,7 +2873,8 @@
 
                     function moveForward() {
                         log('moveForward');
-                        tool.canvasComposer.videoComposer.moveSourceForward(_selectedSource.sourceInstance);
+                        if(!_selectedSource || !_selectedSource.sceneItemInstance) return false;
+                        tool.canvasComposer.moveSceneItemForward(_selectedSource.sceneItemInstance);
 
                         sortList('visual');
                         return false;
@@ -2921,7 +2882,8 @@
 
                     function moveBackward() {
                         log('moveBackward', _selectedSource);
-                        tool.canvasComposer.videoComposer.moveSourceBackward(_selectedSource.sourceInstance);
+                        if(!_selectedSource || !_selectedSource.sceneItemInstance) return false;
+                        tool.canvasComposer.moveSceneItemBackward(_selectedSource.sceneItemInstance);
 
                         sortList('visual');
                         return false;
@@ -2936,10 +2898,9 @@
 
                             let sourceToRemove = _selectedSource;
                             _selectedSource = null;
-                            if(sourceToRemove.listType == 'visual' || sourceToRemove.listType == 'allParticipants') {
-                                tool.canvasComposer.videoComposer.removeSource(sourceToRemove.sourceInstance);
-                            } else if(sourceToRemove.listType == 'audio') {
-                                tool.canvasComposer.audioComposer.removeSource(sourceToRemove.sourceInstance);
+                            // removes the item from this scene; its source is released when no scene has it anymore
+                            if(sourceToRemove.listType == 'visual' || sourceToRemove.listType == 'audio' || sourceToRemove.listType == 'allParticipants') {
+                                tool.canvasComposer.removeSceneItem(sourceToRemove.sceneItemInstance);
                             }
                             syncList();
                         };
@@ -3155,10 +3116,10 @@
                     }
 
                     function checkIfOtherWebrtcVideoGroupExist() {
-                        let sources = _scene.sceneInstance.sources;
+                        let sceneItems = _scene.sceneInstance.sceneItems;
                         let otherWebrtcGroupExist = false;
-                        for(let i in sources) {
-                            if(sources[i].sourceType == 'group' && sources[i].groupType == 'webrtc') {
+                        for(let i in sceneItems) {
+                            if(sceneItems[i].source.sourceType == 'group' && sceneItems[i].source.groupType == 'webrtc') {
                                 otherWebrtcGroupExist = true;
                                 break;
                             }
@@ -3216,7 +3177,6 @@
                                 if(newSource) {
                                     if (sources[s].sourceType == 'video' || sources[s].sourceType == 'videoInput' || sources[s].sourceType == 'image' || sources[s].sourceType == 'reactions') {
                                         var listItem = new VisualListItem(sources[s]);
-                                        listItem.sourceInstance = sources[s];
                                         listItem.isOverlay = true;
                                         if (sources[s].active === true) {
                                             listItem.switchVisibilityIcon(true);
@@ -5349,11 +5309,7 @@
                         });
 
                         playLocallyCheckbox.addEventListener("click", function (e) {
-                            if(this.checked) {
-                                tool.canvasComposer.audioComposer.unmuteSourceLocally(source.sourceInstance);
-                            } else {
-                                tool.canvasComposer.audioComposer.muteSourceLocally(source.sourceInstance);
-                            }
+                            tool.canvasComposer.audioComposer.setSourceLocalOutput(source.sourceInstance, this.checked);
                         });
 
 
@@ -5374,12 +5330,13 @@
                             let activeScene = scenesInterface.getActive();
                             let selectedLayout = activeScene.sourcesInterface.getSelectedLayout();
 
-                            let webrtcGroupSource = _selectedSource;
-                            if(!webrtcGroupSource) {
-                                webrtcGroupSource = activeScene.sourcesInterface.getWebrtcGroupListItems()[0];
+                            // layout margins, rect and audio background are settings of this scene's GroupSceneItem
+                            let webrtcGroupListItem = _selectedSource && _selectedSource.listType == 'allParticipants' ? _selectedSource : null;
+                            if(!webrtcGroupListItem) {
+                                webrtcGroupListItem = activeScene.sourcesInterface.getWebrtcGroupListItems()[0];
                             }
-                            if(webrtcGroupSource && _generatedLayoutsParamsDialogs[webrtcGroupSource.sourceInstance.id] != null && _generatedLayoutsParamsDialogs[webrtcGroupSource.sourceInstance.id][selectedLayout] != null) {
-                                return _generatedLayoutsParamsDialogs[webrtcGroupSource.sourceInstance.id][selectedLayout];
+                            if(webrtcGroupListItem && _generatedLayoutsParamsDialogs[webrtcGroupListItem.sceneItemInstance.id] != null && _generatedLayoutsParamsDialogs[webrtcGroupListItem.sceneItemInstance.id][selectedLayout] != null) {
+                                return _generatedLayoutsParamsDialogs[webrtcGroupListItem.sceneItemInstance.id][selectedLayout];
                             }
                             var dialogBodyInner = document.createElement('DIV');
                             dialogBodyInner.className = 'live-editor-options-body-inner live-editor-options-params-body';
@@ -5392,7 +5349,7 @@
                                 outerHorizontalMarginsInput.id = 'layoutHorizontalMargins';
                                 outerHorizontalMarginsInput.name = 'layoutHorizontalMargins';
                                 outerHorizontalMarginsInput.min = 0;
-                                outerHorizontalMarginsInput.value = webrtcGroupSource.sourceInstance.params.tiledLayoutOuterHorizontalMargins;
+                                outerHorizontalMarginsInput.value = webrtcGroupListItem.sceneItemInstance.params.tiledLayoutOuterHorizontalMargins;
                                 var outerHorizontalMarginsInputLabel = document.createElement('Label');
                                 outerHorizontalMarginsInputLabel.appendChild(document.createTextNode("Outer horizontal margins:"));
                                 outerHorizontalMarginsCon.appendChild(outerHorizontalMarginsInputLabel);
@@ -5403,7 +5360,7 @@
                                     if(isNaN(parseFloat(outerHorizontalMarginsInput.value))) {
                                         return;
                                     }
-                                    webrtcGroupSource.sourceInstance.params.tiledLayoutOuterHorizontalMargins = outerHorizontalMarginsInput.value != '' ? outerHorizontalMarginsInput.value : 0;
+                                    webrtcGroupListItem.sceneItemInstance.params.tiledLayoutOuterHorizontalMargins = outerHorizontalMarginsInput.value != '' ? outerHorizontalMarginsInput.value : 0;
                                     updateWebrtcRect(e);
                                 });
 
@@ -5414,7 +5371,7 @@
                                 outerVerticalMarginsInput.id = 'layoutVerticalMargins';
                                 outerVerticalMarginsInput.name = 'layoutVerticalMargins';
                                 outerVerticalMarginsInput.min = 0;
-                                outerVerticalMarginsInput.value = webrtcGroupSource.sourceInstance.params.tiledLayoutOuterVerticalMargins;
+                                outerVerticalMarginsInput.value = webrtcGroupListItem.sceneItemInstance.params.tiledLayoutOuterVerticalMargins;
                                 var outerVerticalMarginsInputLabel = document.createElement('Label');
                                 outerVerticalMarginsInputLabel.appendChild(document.createTextNode("Outer vertical margins:"));
                                 outerVerticalMarginsCon.appendChild(outerVerticalMarginsInputLabel);
@@ -5425,7 +5382,7 @@
                                     if(isNaN(parseFloat(outerVerticalMarginsInput.value))) {
                                         return;
                                     }
-                                    webrtcGroupSource.sourceInstance.params.tiledLayoutOuterVerticalMargins = outerVerticalMarginsInput.value != '' ? outerVerticalMarginsInput.value : 0;
+                                    webrtcGroupListItem.sceneItemInstance.params.tiledLayoutOuterVerticalMargins = outerVerticalMarginsInput.value != '' ? outerVerticalMarginsInput.value : 0;
                                     updateWebrtcRect(e);
                                 });
 
@@ -5436,7 +5393,7 @@
                                 innerMarginsInput.id = 'layoutHorizontalMargins';
                                 innerMarginsInput.name = 'layoutHorizontalMargins';
                                 innerMarginsInput.min = 0;
-                                innerMarginsInput.value = webrtcGroupSource.sourceInstance.params.tiledLayoutInnerMargins;
+                                innerMarginsInput.value = webrtcGroupListItem.sceneItemInstance.params.tiledLayoutInnerMargins;
                                 var innerMarginsInputLabel = document.createElement('Label');
                                 innerMarginsInputLabel.appendChild(document.createTextNode("Inner margins:"));
                                 innerMarginsCon.appendChild(innerMarginsInputLabel);
@@ -5447,12 +5404,12 @@
                                     if(isNaN(parseFloat(innerMarginsInput.value))) {
                                         return;
                                     }
-                                    webrtcGroupSource.sourceInstance.params.tiledLayoutInnerMargins = innerMarginsInput.value != '' ? innerMarginsInput.value : 0;
+                                    webrtcGroupListItem.sceneItemInstance.params.tiledLayoutInnerMargins = innerMarginsInput.value != '' ? innerMarginsInput.value : 0;
                                     updateWebrtcRect(e);
                                 });
                             }
 
-                            var webrtcLayoutRect = webrtcGroupSource.sourceInstance.rect;
+                            var webrtcLayoutRect = webrtcGroupListItem.sceneItemInstance.rect;
 
                             //size
                             var sizeAndPositionCon = document.createElement('DIV');
@@ -5524,7 +5481,7 @@
                             audioBg.type = 'color';
                             audioBg.id = 'audioBgColor';
                             audioBg.name = 'audioBgColor';
-                            audioBg.value = webrtcGroupSource.sourceInstance.params.audioLayoutBgColor;
+                            audioBg.value = webrtcGroupListItem.sceneItemInstance.params.audioLayoutBgColor;
                             audioBgCon.appendChild(audioBg);
                             var removeBg = document.createElement('DIV');
                             removeBg.className = 'live-editor-options-params-position-audio-res'
@@ -5549,11 +5506,11 @@
                             _layoutParamsEl = dialogBodyInner;
 
                             audioBg.addEventListener('input', function () {
-                                webrtcGroupSource.sourceInstance.params.audioLayoutBgColor = audioBg.value;
+                                webrtcGroupListItem.sceneItemInstance.params.audioLayoutBgColor = audioBg.value;
                             })
 
                             removeBg.addEventListener('click', function () {
-                                webrtcGroupSource.sourceInstance.params.audioLayoutBgColor = 'rgba(0, 0, 0, 0)';
+                                webrtcGroupListItem.sceneItemInstance.params.audioLayoutBgColor = 'rgba(0, 0, 0, 0)';
                             })
 
                             function updateWebrtcRect (e) {
@@ -5565,7 +5522,7 @@
                                     y: topPos.value
                                 };
                                 let currentParam = e.target.name;
-                                if(!isNaN(parseFloat(params[currentParam]))) webrtcGroupSource.sourceInstance.rect[currentParam] = parseFloat(params[currentParam]);
+                                if(!isNaN(parseFloat(params[currentParam]))) webrtcGroupListItem.sceneItemInstance.rect[currentParam] = parseFloat(params[currentParam]);
                                 delete params[currentParam];
                                 if(currentParam == 'width' || currentParam == 'height') {
                                     return;
@@ -5576,7 +5533,7 @@
                                     if(isNaN(parseFloat(params[i]))) {
                                         continue;
                                     }
-                                    webrtcGroupSource.sourceInstance.rect[i] = parseFloat(params[i]);
+                                    webrtcGroupListItem.sceneItemInstance.rect[i] = parseFloat(params[i]);
                                 }
                                 //tool.canvasComposer.videoComposer.setWebrtcLayoutRect(layoutWidth, layoutHeight, x, y);
                             }
@@ -5585,17 +5542,17 @@
                             topPos.addEventListener('blur', updateWebrtcRect);
                             leftPos.addEventListener('blur', updateWebrtcRect);
 
-                            webrtcGroupSource.sourceInstance.eventDispatcher.on('rectChanged', function () {
+                            webrtcGroupListItem.sceneItemInstance.eventDispatcher.on('rectChanged', function () {
                                 width.value = webrtcLayoutRect._width;
                                 height.value = webrtcLayoutRect._height;
                                 leftPos.value = webrtcLayoutRect._x;
                                 topPos.value = webrtcLayoutRect._y;
                             });
                            
-                            if(_generatedLayoutsParamsDialogs[webrtcGroupSource.sourceInstance.id] == null) {
-                                _generatedLayoutsParamsDialogs[webrtcGroupSource.sourceInstance.id] = {};
+                            if(_generatedLayoutsParamsDialogs[webrtcGroupListItem.sceneItemInstance.id] == null) {
+                                _generatedLayoutsParamsDialogs[webrtcGroupListItem.sceneItemInstance.id] = {};
                             }
-                            _generatedLayoutsParamsDialogs[webrtcGroupSource.sourceInstance.id][selectedLayout] = dialogBodyInner;
+                            _generatedLayoutsParamsDialogs[webrtcGroupListItem.sceneItemInstance.id][selectedLayout] = dialogBodyInner;
 
                             return dialogBodyInner;
                         }
@@ -6479,7 +6436,7 @@
                             sizeWidthCon.appendChild(widthText);
                             var width = document.createElement('INPUT');
                             width.type = 'text';
-                            width.value = _selectedSource.sourceInstance.rect._width;
+                            width.value = _selectedSource.sceneItemInstance.rect._width;
                             sizeWidthCon.appendChild(width);
 
                             var sizeHeightCon = document.createElement('DIV');
@@ -6490,7 +6447,7 @@
                             sizeHeightCon.appendChild(heightText);
                             var height = document.createElement('INPUT');
                             height.type = 'text';
-                            height.value = _selectedSource.sourceInstance.rect._height;
+                            height.value = _selectedSource.sceneItemInstance.rect._height;
                             sizeHeightCon.appendChild(height);
 
 
@@ -6507,7 +6464,7 @@
                             topPositionCon.appendChild(topText);
                             var topPos = document.createElement('INPUT');
                             topPos.type = 'text';
-                            topPos.value = _selectedSource.sourceInstance.rect._y;
+                            topPos.value = _selectedSource.sceneItemInstance.rect._y;
                             topPositionCon.appendChild(topPos);
 
                             var leftPositionCon = document.createElement('DIV');
@@ -6518,7 +6475,7 @@
                             leftPositionCon.appendChild(leftText);
                             var leftPos = document.createElement('INPUT');
                             leftPos.type = 'text';
-                            leftPos.value = _selectedSource.sourceInstance.rect._x;
+                            leftPos.value = _selectedSource.sceneItemInstance.rect._x;
                             leftPositionCon.appendChild(leftPos);
 
 
@@ -6530,8 +6487,8 @@
                             function updateSourceRect () {
                                 var canvasSize = tool.canvasComposer.videoComposer.getCanvasSize();
                                 var keepAspectRatio = keepRatio.checked;
-                                var currentWidth = _selectedSource.sourceInstance.rect._width;
-                                var currentHeight = _selectedSource.sourceInstance.rect._height;
+                                var currentWidth = _selectedSource.sceneItemInstance.rect._width;
+                                var currentHeight = _selectedSource.sceneItemInstance.rect._height;
                                 var w = parseFloat(width.value);
                                 var h = parseFloat(height.value);
                                 var x = parseFloat(leftPos.value);
@@ -6575,17 +6532,17 @@
                                     }
                                 }
 
-                                _selectedSource.sourceInstance.updateRect(resWidth, resHeight, x, y)
+                                _selectedSource.sceneItemInstance.updateRect(resWidth, resHeight, x, y)
                             }
                             width.addEventListener('blur', updateSourceRect)
                             height.addEventListener('blur', updateSourceRect)
                             topPos.addEventListener('blur', updateSourceRect)
                             leftPos.addEventListener('blur', updateSourceRect)
-                            _selectedSource.sourceInstance.on('rectChanged', function () {
-                                width.value = _selectedSource.sourceInstance.rect._width;
-                                height.value = _selectedSource.sourceInstance.rect._height;
-                                leftPos.value = _selectedSource.sourceInstance.rect._x;
-                                topPos.value = _selectedSource.sourceInstance.rect._y;
+                            _selectedSource.sceneItemInstance.on('rectChanged', function () {
+                                width.value = _selectedSource.sceneItemInstance.rect._width;
+                                height.value = _selectedSource.sceneItemInstance.rect._height;
+                                leftPos.value = _selectedSource.sceneItemInstance.rect._x;
+                                topPos.value = _selectedSource.sceneItemInstance.rect._y;
                             });
 
                             _generatedDialogs.push({
@@ -6681,7 +6638,7 @@
                             sizeWidthCon.appendChild(widthText);
                             var width = document.createElement('INPUT');
                             width.type = 'text';
-                            width.value = _selectedSource.sourceInstance.rect._width;
+                            width.value = _selectedSource.sceneItemInstance.rect._width;
                             sizeWidthCon.appendChild(width);
 
                             var sizeHeightCon = document.createElement('DIV');
@@ -6692,7 +6649,7 @@
                             sizeHeightCon.appendChild(heightText);
                             var height = document.createElement('INPUT');
                             height.type = 'text';
-                            height.value = _selectedSource.sourceInstance.rect._height;
+                            height.value = _selectedSource.sceneItemInstance.rect._height;
                             sizeHeightCon.appendChild(height);
 
 
@@ -6709,7 +6666,7 @@
                             topPositionCon.appendChild(topText);
                             var topPos = document.createElement('INPUT');
                             topPos.type = 'text';
-                            topPos.value = _selectedSource.sourceInstance.rect._y;
+                            topPos.value = _selectedSource.sceneItemInstance.rect._y;
                             topPositionCon.appendChild(topPos);
 
                             var leftPositionCon = document.createElement('DIV');
@@ -6720,7 +6677,7 @@
                             leftPositionCon.appendChild(leftText);
                             var leftPos = document.createElement('INPUT');
                             leftPos.type = 'text';
-                            leftPos.value = _selectedSource.sourceInstance.rect._x;
+                            leftPos.value = _selectedSource.sceneItemInstance.rect._x;
                             leftPositionCon.appendChild(leftPos);
 
 
@@ -6733,8 +6690,8 @@
                             function updateSourceRect () {
                                 var canvasSize = tool.canvasComposer.videoComposer.getCanvasSize();
                                 var keepAspectRatio = keepRatio.checked;
-                                var currentWidth = _selectedSource.sourceInstance.rect._width;
-                                var currentHeight = _selectedSource.sourceInstance.rect._height;
+                                var currentWidth = _selectedSource.sceneItemInstance.rect._width;
+                                var currentHeight = _selectedSource.sceneItemInstance.rect._height;
                                 var w = parseFloat(width.value);
                                 var h = parseFloat(height.value);
                                 var x = parseFloat(leftPos.value);
@@ -6778,17 +6735,17 @@
                                     }
                                 }
 
-                                _selectedSource.sourceInstance.updateRect(resWidth, resHeight, x, y)
+                                _selectedSource.sceneItemInstance.updateRect(resWidth, resHeight, x, y)
                             }
                             width.addEventListener('blur', updateSourceRect)
                             height.addEventListener('blur', updateSourceRect)
                             topPos.addEventListener('blur', updateSourceRect)
                             leftPos.addEventListener('blur', updateSourceRect)
-                            _selectedSource.sourceInstance.on('rectChanged', function () {
-                                width.value = _selectedSource.sourceInstance.rect._width;
-                                height.value = _selectedSource.sourceInstance.rect._height;
-                                leftPos.value = _selectedSource.sourceInstance.rect._x;
-                                topPos.value = _selectedSource.sourceInstance.rect._y;
+                            _selectedSource.sceneItemInstance.on('rectChanged', function () {
+                                width.value = _selectedSource.sceneItemInstance.rect._width;
+                                height.value = _selectedSource.sceneItemInstance.rect._height;
+                                leftPos.value = _selectedSource.sceneItemInstance.rect._x;
+                                topPos.value = _selectedSource.sceneItemInstance.rect._y;
                             });
 
                             _generatedDialogs.push({
@@ -6984,20 +6941,8 @@
                         if(selectedSource && selectedSource.isOverlay) return;
 
                         if (selectedSource != null && selectedSource.listType != 'mainParticipantVideo') {
-                            let sceneIsInactive = true;
-                            let activeSceneSources = activeScene.sceneInstance.sceneItems;
-                            for (let i in activeSceneSources) {
-                                if (activeSceneSources[i] == selectedSource.sourceInstance) {
-                                    sceneIsInactive = false;
-                                    break;
-                                }    
-                                /* if(activeSceneSources[i].source.sourceType == 'group' && activeSceneSources[i].source.groupType == 'webrtc') {
-                                    if (activeSceneSources[i].items.has(selectedSource.sourceInstance.key)) {
-                                        sceneIsInactive = false;
-                                        break;
-                                    }
-                                }   */                          
-                            }
+                            // the selected list item's SceneItem must be on the active scene
+                            let sceneIsInactive = activeScene.sceneInstance.sceneItems.indexOf(selectedSource.sceneItemInstance) == -1;
                             if(sceneIsInactive) {
                                 optionsColumn.hideActiveView();
                                 log('optionsColumn.update sceneIsInactive', selectedSource);
