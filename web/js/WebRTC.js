@@ -1762,7 +1762,9 @@
                 if (!participant.screensByPorpose.cameraScreen || !participant.screensByPorpose.screensharingScreen) return;
 
                 //console.log('updateScreenAccordingToContent roomScreens', roomScreens.length)
-                if (viewMode != 'audio') {
+                //audio layout shows one screen per participant (camera video or avatar), so screensharing screen is hidden there.
+                //activeScreensType (not viewMode) is checked, as it's switched at the beginning of rendering new layout
+                if (activeScreensType != 'audio') {
                     if (participant.localMediaControlsState.camera && (participant.localMediaControlsState.screen || participant.localMediaControlsState.pendingScreensharing)) {
                         if (participant.screensByPorpose.cameraScreen) participant.screensByPorpose.cameraScreen.show();
                         if (participant.screensByPorpose.screensharingScreen) {
@@ -2547,7 +2549,15 @@
 
                 }
 
+                var audioTypeChanged = (modeToSwitchTo == 'audio') !== (activeScreensType == 'audio');
                 activeScreensType = modeToSwitchTo;
+
+                //audio layout hides screensharing screens (see updateScreensState), other layouts show them again
+                if(audioTypeChanged) {
+                    for(let p in participants) {
+                        updateScreenAccordingToContent(participants[p]);
+                    }
+                }
             }
 
             /**
