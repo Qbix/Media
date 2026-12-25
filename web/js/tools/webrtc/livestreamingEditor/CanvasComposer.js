@@ -2057,11 +2057,14 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         }
 
         var _fpsData = 0;
+        //cumulative render counters for diagnostics (see getRenderStats() and Q.Media.Diagnostics.probes.livestream)
+        var _renderStats = { ticks: 0, frames: 0, skipped: 0, late: 0, drawMs: 0, maxDrawMs: 0, targetFps: _fps };
 
         function drawVideosOnCanvas() {
             if(!_isActive) return;
             if (_isRendering) {
                 //console.log('skip frame')
+                _renderStats.skipped++;
                 return;
             }
             _isRendering = true;
@@ -3002,7 +3005,15 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                     
 
+                    const framesBefore = _renderStats.skipped;
                     drawVideosOnCanvas();
+                    const drawMs = performance.now() - now;
+                    _renderStats.ticks++;
+                    if (_renderStats.skipped === framesBefore) {
+                        _renderStats.frames++;
+                        _renderStats.drawMs += drawMs;
+                        if (drawMs > _renderStats.maxDrawMs) _renderStats.maxDrawMs = drawMs;
+                    }
 
                     if (lastTickTime === null) {
                         lastTickTime = now;
@@ -3014,6 +3025,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                             // Count dropped frames (everything beyond the first expected frame)
                             const dropped = Math.max(0, framesToProcess - 1);
                             droppedFramesTotal += dropped;
+                            _renderStats.late += dropped;
 
                             lastTickTime += framesToProcess * updatePeriod;
                         }
@@ -3112,7 +3124,20 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return _isActive;
         }
 
+        /**
+         * Cumulative render counters: ticks of render timer, frames drawn, frames skipped (previous frame still drawing),
+         * late frames (timer fired too late, frames were not drawn in time), total and max draw time in ms
+         * @method getRenderStats
+         * @return {Object} {ticks, frames, skipped, late, drawMs, maxDrawMs (since previous call), targetFps, active}
+         */
+        function getRenderStats() {
+            var result = Object.assign({}, _renderStats, { active: !!_isActive, width: _size && _size.width, height: _size && _size.height });
+            _renderStats.maxDrawMs = 0;
+            return result;
+        }
+
         return {
+            getRenderStats: getRenderStats,
             getWebrtcGroupIndex: getWebrtcGroupIndex,
             getWebrtcGroups: getWebrtcGroups,
             updateActiveWebRTCLayouts: updateActiveWebRTCLayouts,
@@ -4393,6 +4418,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
     return {
         videoComposer: videoComposer,
         audioComposer: audioComposer,
+        getRenderStats: function () {
+            return videoComposer.getRenderStats();
+        },
+        getCapturedVideoTrack: function () {
+            return _canvasMediStream ? _canvasMediStream.getVideoTracks()[0] : null;
+        },
         captureStream: captureStream,
         getMediaStream: getMediaStream,
         addDataListener: addDataListener,

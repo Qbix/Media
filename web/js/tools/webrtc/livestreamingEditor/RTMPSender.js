@@ -21,7 +21,25 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
         var streamingInfo = {
             socket: null,
             chunksSkipped: 0,
-            connected: false
+            connected: false,
+            //counters for diagnostics (see getDiagnostics() and Q.Media.Diagnostics.probes.livestream)
+            diagnostics: {
+                id: platform,
+                type: platform == 'rec' ? 'rec' : 'rtmp',
+                recorderType: recorderType,
+                endpoints: rtmpUrls.length,
+                //destination types (youtube, facebook, custom), never urls
+                targets: rtmpUrls.map(function (rtmpData) { return (rtmpData && rtmpData.type) || 'rtmp'; }),
+                startTime: Date.now(),
+                bytes: 0,
+                bytesSkipped: 0,
+                chunks: 0,
+                chunksSkipped: 0,
+                frames: 0,
+                mediaSec: 0,
+                disconnects: 0,
+                serverReports: []
+            }
         }
         _streamingSocket[platform] = streamingInfo;
 
@@ -86,9 +104,15 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
             tool.webrtcSignalingLib.event.dispatch('liveStreamingStopped', e);
             tool.webrtcSignalingLib.signalingDispatcher.sendDataTrackMessage("liveStreamingEnded", e.platform);
         });
+        socket.on('Media/webrtc/streamingStats', function (report) {
+            var reports = streamingInfo.diagnostics.serverReports;
+            reports.push(report);
+            if (reports.length > 20) reports.shift();
+        });
         socket.on('disconnect', function (reason) {
             log('sender: disconnect', reason);
             streamingInfo.connected = false;
+            if (reason != 'io client disconnect') streamingInfo.diagnostics.disconnects++;
 
             //if connection was closed by user via clicking "End streaming" button
             if (reason == 'io client disconnect') {
@@ -167,6 +191,7 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
                     //let lastChunkTimestamp = Date.now();
 
                     function sendToSocket(dataObject) {
+                        var diagnostics = _streamingSocket[service].diagnostics;
                         if (_streamingSocket[service]?.connected) {
                             _streamingSocket[service].socket.emit('Media/webrtc/videoData', {
                                 payload: new Blob([dataObject.payload]),
@@ -174,8 +199,12 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
                                 lastVideoTimestamp: dataObject.lastVideoTimestamp,
                                 lastAudioTimestamp: dataObject.lastAudioTimestamp,
                             });
+                            diagnostics.bytes += dataObject.payload.length;
+                            diagnostics.chunks++;
                         } else {
                             _streamingSocket[service].chunksSkipped++;
+                            diagnostics.bytesSkipped += dataObject.payload.length;
+                            diagnostics.chunksSkipped++;
                         }
                     }
 
@@ -282,6 +311,16 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
                                 if (trackType === 'video') _mp4Streamer.lastVideoInfo = info;
                                 else if (trackType === 'audio') _mp4Streamer.lastAudioInfo = info;
 
+                                //encoded video frames and their duration, for diagnostics (encoder keeps up with real time or not)
+                                var videoTrackInfo = info.tracks[_mp4Streamer.trackIdsInfo.videoTrackId];
+                                var videoTimescale = _mp4Streamer.timescales && _mp4Streamer.timescales[_mp4Streamer.trackIdsInfo.videoTrackId];
+                                if (videoTrackInfo && videoTrackInfo.sampleCount) {
+                                    _streamingSocket[service].diagnostics.frames += videoTrackInfo.sampleCount;
+                                    if (videoTimescale && videoTrackInfo.fragmentDuration) {
+                                        _streamingSocket[service].diagnostics.mediaSec += videoTrackInfo.fragmentDuration / videoTimescale;
+                                    }
+                                }
+
                                 lastSequenceNumber = Math.max(lastSequenceNumber, info.sequenceNumber);
                                 lastVideoTimestamp = Math.max(lastSequenceNumber, info.tracks[_mp4Streamer.trackIdsInfo.videoTrackId].timestamp);
                                 lastAudioTimestamp = Math.max(lastSequenceNumber, info.tracks[_mp4Streamer.trackIdsInfo.audioTrackId].timestamp);
@@ -338,8 +377,14 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
                         _streamingSocket[service].mediaRecorder = tool.canvasComposer.createRecorder(function (blob) {
                             if (_streamingSocket[service] == null) return;
 
+                            var diagnostics = _streamingSocket[service].diagnostics;
                             if (_streamingSocket[service].connected) {
                                 _streamingSocket[service].socket.emit('Media/webrtc/videoData', blob);
+                                diagnostics.bytes += blob.size || 0;
+                                diagnostics.chunks++;
+                            } else {
+                                diagnostics.bytesSkipped += blob.size || 0;
+                                diagnostics.chunksSkipped++;
                             }
                         }, { codecs: supportedCodec, bitrate: 2_000_000 });
                     } catch (error) {
@@ -718,10 +763,43 @@ Q.Media.WebRTC.livestreaming.RTMPSender = function (tool) {
         tool.webrtcSignalingLib.signalingDispatcher.sendDataTrackMessage("localRecordingEnded");
     }
 
+    /**
+     * State and cumulative counters of active outputs (streaming to RTMP endpoints via server, recording on server),
+     * used by Q.Media.Diagnostics.probes.livestream. Never contains RTMP urls (they include stream keys).
+     * @method getDiagnostics
+     * @return {Array} [{id, type, recorderType, endpoints, startTime, connected, active, buffered, bytes, bytesSkipped,
+     *  chunks, chunksSkipped, frames, mediaSec, disconnects, serverReports}]; serverReports are taken (removed) by the call
+     */
+    function getDiagnostics() {
+        var result = [];
+        for (var propName in _streamingSocket) {
+            var info = _streamingSocket[propName];
+            if (!info || !info.diagnostics) continue;
+            var d = info.diagnostics;
+            var buffered = 0;
+            try {
+                //data waiting to be sent: socket.io packets buffered while disconnected + websocket send buffer
+                var socket = info.socket;
+                if (socket && socket.sendBuffer) buffered += socket.sendBuffer.length;
+                var ws = socket && socket.io && socket.io.engine && socket.io.engine.transport && socket.io.engine.transport.ws;
+                var bufferedBytes = ws && ws.bufferedAmount != null ? ws.bufferedAmount : null;
+            } catch (e) {}
+            result.push(Object.assign({}, d, {
+                connected: !!info.connected,
+                active: !!info.active,
+                bufferedPackets: buffered,
+                bufferedBytes: bufferedBytes,
+                serverReports: d.serverReports.splice(0)
+            }));
+        }
+        return result;
+    }
+
     return {
         goLive: function () {
             log('goLiveDialog goLive');
         },
+        getDiagnostics: getDiagnostics,
         isStreaming: function (platform) {
             if (!platform) {
                 for (let propName in _streamingSocket) {

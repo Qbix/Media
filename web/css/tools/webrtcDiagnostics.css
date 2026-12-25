@@ -314,3 +314,25 @@
 	color: var(--Media-diag-text-2);
 	padding: 8px 0;
 }
+.Media_diagnostics_kinds {
+	display: inline-flex;
+	border: 1px solid var(--Media-diag-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+.Media_diagnostics_kind {
+	font: inherit;
+	padding: 4px 10px;
+	border: none;
+	background: var(--Media-diag-surface);
+	color: var(--Media-diag-text-2);
+	cursor: pointer;
+}
+.Media_diagnostics_kind + .Media_diagnostics_kind {
+	border-left: 1px solid var(--Media-diag-border);
+}
+.Media_diagnostics_kind.Media_diagnostics_kindActive {
+	background: var(--Media-diag-surface-2);
+	color: var(--Media-diag-text);
+	font-weight: 600;
+}

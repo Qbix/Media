@@ -3,7 +3,7 @@
 /**
  * Page with diagnostics dashboard of a WebRTC room (Media/webrtc/diagnostics tool),
  * available to the room's host and co-hosts also after the call ended.
- * URL: meeting/diagnostics?publisherId=...&room=...[&sessionId=...]
+ * URL: meeting/diagnostics?publisherId=...&room=...[&sessionId=...][&kind=livestream]
  * @method Media_webrtcDiagnostics_response_content
  */
 function Media_webrtcDiagnostics_response_content($params)
@@ -25,6 +25,7 @@ function Media_webrtcDiagnostics_response_content($params)
 	return Q::tool('Media/webrtc/diagnostics', array(
 		'publisherId' => $stream->publisherId,
 		'streamName' => $stream->name,
-		'sessionId' => Q::ifset($params, 'sessionId', null)
+		'sessionId' => Q::ifset($params, 'sessionId', null),
+		'kind' => Q::ifset($params, 'kind', null) === 'livestream' ? 'livestream' : 'webrtc'
 	));
 }

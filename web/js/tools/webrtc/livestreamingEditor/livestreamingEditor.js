@@ -148,7 +148,9 @@
                         '{{Media}}/js/tools/webrtc/livestreamingEditor/StreamingAndRecording.js',
                         '{{Media}}/js/tools/webrtc/livestreamingEditor/CanvasComposer.js',
                         '{{Media}}/js/tools/webrtc/livestreamingEditor/UserSpeechRecognizer.js',
-                        '{{Media}}/js/tools/webrtc/livestreamingEditor/RoomSpeechRecognizer.js'
+                        '{{Media}}/js/tools/webrtc/livestreamingEditor/RoomSpeechRecognizer.js',
+                        '{{Media}}/js/diagnostics/Diagnostics.js',
+                        '{{Media}}/js/diagnostics/livestreamProbe.js'
                     ], function () {
                         tool.icons = Q.Media.WebRTC.livestreaming.streamingIcons;
                         resolve();
@@ -189,6 +191,14 @@
                 webrtcSignalingLib.event.on('localRecordingEnded', function (e) {
                     let statsContainer = document.querySelector('.live-editor-dialog-header-stats');
                     if (statsContainer) statsContainer.innerHTML = '';
+                });
+
+                //diagnostics run while canvas is streamed or recorded
+                ['liveStreamingStarted', 'liveStreamingEnded', 'liveStreamingStopped', 'localRecordingStarted',
+                    'localRecordingEnded', 'webcastStarted', 'webcastEnded'].forEach(function (eventName) {
+                    webrtcSignalingLib.event.on(eventName, function () {
+                        tool.syncDiagnostics();
+                    });
                 });
 
                 tool.webrtcSignalingLib.event.on('screensharingStarted', switchToSideScreensharing);
@@ -282,6 +292,143 @@
                         fields: {}
                     });
                 });
+            },
+            /**
+             * Whether canvas is being streamed or recorded now
+             * @method isStreamingOrRecording
+             * @return {Boolean}
+             */
+            isStreamingOrRecording: function () {
+                var tool = this;
+                try {
+                    return !!((tool.RTMPSender && (tool.RTMPSender.isStreaming() || tool.RTMPSender.isRecording()))
+                        || (tool.videoRecorder && tool.videoRecorder.isRecording())
+                        || (tool.audioRecorder && tool.audioRecorder.isRecording())
+                        || tool.state.p2pBroadcastIsActive);
+                } catch (e) {
+                    return false;
+                }
+            },
+            /**
+             * Start diagnostics (Q.Media.Diagnostics, kind "livestream") when streaming or recording started and stop them when everything ended
+             * @method syncDiagnostics
+             */
+            syncDiagnostics: function () {
+                var tool = this;
+                clearTimeout(tool.diagnosticsSyncTimeout);
+                tool.diagnosticsSyncTimeout = setTimeout(function () {
+                    var active = tool.isStreamingOrRecording();
+                    if (active && !tool.diagnostics) {
+                        tool.startDiagnostics();
+                    } else if (!active && tool.diagnostics) {
+                        tool.stopDiagnostics();
+                    }
+                }, 1000);
+            },
+            startDiagnostics: function () {
+                var tool = this;
+                var D = Q.Media.Diagnostics;
+                var ui = tool.webrtcUserInterface;
+                var roomStream = ui && ui.roomStream ? ui.roomStream() : null;
+                if (!D || !D.probes.livestream || !roomStream || tool.diagnostics) return;
+                var o = (ui.diagnosticsOptions && ui.diagnosticsOptions()) || {};
+                if (o.enabled === false) return;
+                //call diagnostics of this page already store console errors
+                var callSession = ui.diagnostics ? ui.diagnostics() : null;
+                var startTime = Date.now();
+                var session = tool.diagnostics = new D.Session({
+                    kind: 'livestream',
+                    publisherId: roomStream.fields.publisherId,
+                    streamName: roomStream.fields.name,
+                    connectionId: String(startTime),
+                    sampleInterval: o.sampleInterval || 5000,
+                    uploadInterval: o.uploadInterval || 15000,
+                    captureErrors: !(callSession && callSession.running),
+                    info: {
+                        roomStartTime: roomStream.getAttribute('startTime'),
+                        inCall: !!callSession,
+                        streamingCodec: tool.canvasComposer && tool.canvasComposer.getSupportedStreamingCodec ? tool.canvasComposer.getSupportedStreamingCodec() : null,
+                        webCodecs: typeof VideoEncoder !== 'undefined'
+                    }
+                });
+                session.addProbe(D.probes.livestream({
+                    renderStats: function () {
+                        return tool.canvasComposer && tool.canvasComposer.getRenderStats ? tool.canvasComposer.getRenderStats() : null;
+                    },
+                    videoTrack: function () {
+                        return tool.canvasComposer && tool.canvasComposer.getCapturedVideoTrack ? tool.canvasComposer.getCapturedVideoTrack() : null;
+                    },
+                    outputs: function () {
+                        return tool.RTMPSender && tool.RTMPSender.getDiagnostics ? tool.RTMPSender.getDiagnostics() : [];
+                    },
+                    recorders: function () {
+                        var list = [];
+                        if (tool.videoRecorder && tool.videoRecorder.isRecording()) list.push('video');
+                        if (tool.audioRecorder && tool.audioRecorder.isRecording()) list.push('audio');
+                        if (tool.RTMPSender && tool.RTMPSender.isRecording()) list.push('local');
+                        if (tool.state.p2pBroadcastIsActive) list.push('p2p');
+                        return list;
+                    }
+                }));
+                session.on('sample', function (sample) {
+                    tool.renderDiagnosticsStatus(sample);
+                });
+                session.on('notice', function (e) {
+                    if (!ui.notice) return;
+                    ui.notice.show(e.aspect === 'device'
+                        ? Q.getObject("webrtc.diagnostics.livestreamNoticeDevice", tool.text) || "Your device can't keep up with the livestream: frames are dropped. Close other tabs and apps or use a simpler scene."
+                        : Q.getObject("webrtc.diagnostics.livestreamNoticeNetwork", tool.text) || "Your livestream connection is unstable: viewers may see freezes.");
+                });
+                session.start();
+                //in case some "ended" event was missed
+                tool.diagnosticsCheckInterval = setInterval(function () {
+                    tool.syncDiagnostics();
+                }, 15000);
+            },
+            stopDiagnostics: function () {
+                var tool = this;
+                clearInterval(tool.diagnosticsCheckInterval);
+                clearTimeout(tool.diagnosticsSyncTimeout);
+                if (tool.diagnostics) {
+                    tool.diagnostics.stop();
+                    tool.diagnostics = null;
+                }
+                if (tool.diagnosticsStatusEl) {
+                    tool.diagnosticsStatusEl.style.display = 'none';
+                }
+            },
+            /**
+             * Short status of the livestream in the editor header: health, canvas fps, upload bitrate
+             * @method renderDiagnosticsStatus
+             * @param {Object} sample sample record of Q.Media.Diagnostics session
+             */
+            renderDiagnosticsStatus: function (sample) {
+                var tool = this;
+                var el = tool.diagnosticsStatusEl;
+                if (!el) return;
+                var text = tool.text || {};
+                var levels = { good: 0, fair: 1, poor: 2 };
+                var h = sample.h || {};
+                var level = Math.max(levels[h.d] || 0, levels[h.n] || 0);
+                var levelName = ['good', 'fair', 'poor'][level];
+                var reasons = h.r || [];
+                var label;
+                if (level === 0) {
+                    label = Q.getObject("webrtc.diagnostics.livestreamOk", text) || 'Stream is OK';
+                } else if ((levels[h.d] || 0) >= (levels[h.n] || 0)) {
+                    label = Q.getObject("webrtc.diagnostics.livestreamDevice", text) || 'Device overloaded';
+                } else {
+                    label = Q.getObject("webrtc.diagnostics.livestreamNetwork", text) || 'Unstable connection';
+                }
+                var parts = [label];
+                if (sample.r && sample.r.fps != null) parts.push(sample.r.fps + ' fps');
+                var kbps = (sample.o || []).reduce(function (total, o) { return total + (o.kbps || 0); }, 0);
+                if (sample.o && sample.o.length) parts.push(kbps >= 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' kbps');
+                el.className = 'live-editor-dialog-header-diagnostics live-editor-diagnostics-' + levelName;
+                el.textContent = parts.join(' · ');
+                el.title = reasons.length ? reasons.join(', ') : label;
+                el.setAttribute('aria-label', parts.join(', '));
+                el.style.display = '';
             },
             stopRenderingIfInactive: function () {
                 if (!tool.RTMPSender.isStreaming() && !tool.recorder.isRecording() && !tool.state.p2pBroadcastIsActive) {
@@ -8553,6 +8700,11 @@
                     var dialogTitleStats = document.createElement('DIV');
                     dialogTitleStats.className = 'live-editor-dialog-header-stats';
                     dialogTitle.appendChild(dialogTitleStats);
+                    var diagnosticsStatus = tool.diagnosticsStatusEl = document.createElement('DIV');
+                    diagnosticsStatus.className = 'live-editor-dialog-header-diagnostics';
+                    diagnosticsStatus.setAttribute('role', 'status');
+                    diagnosticsStatus.style.display = tool.diagnostics ? '' : 'none';
+                    dialogTitle.appendChild(diagnosticsStatus);
 
                     var boxContent = document.createElement('DIV');
                     boxContent.className = 'live-editor-dialog-body';
@@ -9113,6 +9265,11 @@
             },
             refresh: function() {
                 var tool = this;
+            },
+            Q: {
+                beforeRemove: function () {
+                    this.stopDiagnostics();
+                }
             }
         }
 

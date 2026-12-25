@@ -284,7 +284,13 @@
             "noticeDevice": "Your device is overloaded, so the call quality may suffer. Consider closing unused browser tabs and apps.",
             "noticeNetwork": "Your connection is unstable, so others may see and hear you with delays.",
             "dashboardTitle": "Call diagnostics",
-            "settingsTab": "Diagnostics"
+            "livestreamDashboardTitle": "Livestream diagnostics",
+            "settingsTab": "Diagnostics",
+            "livestreamOk": "Stream is OK",
+            "livestreamDevice": "Device overloaded",
+            "livestreamNetwork": "Unstable connection",
+            "livestreamNoticeDevice": "Your device can't keep up with the livestream: frames are dropped. Close other tabs and apps or use a simpler scene.",
+            "livestreamNoticeNetwork": "Your livestream connection is unstable: viewers may see freezes."
         },
         "settingsPopup": {
             "dialogTitle": "Video Settings",

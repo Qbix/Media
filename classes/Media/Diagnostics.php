@@ -18,7 +18,7 @@
 class Media_Diagnostics
 {
 	/**
-	 * Supported session kinds. "livestream" is reserved for the livestreaming editor probe.
+	 * Supported session kinds: "webrtc" (call participants), "livestream" (livestreaming editor while it streams or records).
 	 * @property $kinds
 	 * @type array
 	 */

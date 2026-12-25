@@ -95,8 +95,11 @@
 			entry.t = entry.t || now();
 			entry.msg = truncate(entry.msg, MAX_MESSAGE);
 			if (entry.stack) entry.stack = truncate(entry.stack, MAX_STACK);
-			if (_sessions.length) {
-				_sessions.forEach(function (session) {
+			var receivers = _sessions.filter(function (session) {
+				return session.options.captureErrors !== false;
+			});
+			if (receivers.length) {
+				receivers.forEach(function (session) {
 					session.reportError(entry);
 				});
 			} else {
@@ -291,10 +294,13 @@
 	 * @param {String} options.connectionId id of this connection (e.g. time of joining the room)
 	 * @param {String} [options.kind="webrtc"]
 	 * @param {Number} [options.sampleInterval=5000] ms between samples
-	 * @param {Number} [options.uploadInterval=15000] ms between uploads
+	 * @param {Number} [options.uploadInterval=15000] ms between uploads; the first upload is sent right after
+	 *  the first sample, so short connections are stored too
 	 * @param {Boolean} [options.captureLogs=false] whether to store debug logs (see log())
 	 * @param {Object} [options.info] extra info merged into device info
 	 * @param {Number} [options.noticeCooldown=300000] min ms between notices of the same kind
+	 * @param {Boolean} [options.captureErrors=true] store console and uncaught errors of the page;
+	 *  set false when another session of the page already stores them
 	 */
 	function Session(options) {
 		this.options = Q.extend({}, Session.defaults, options);
@@ -318,6 +324,7 @@
 		sampleInterval: 5000,
 		uploadInterval: 15000,
 		captureLogs: false,
+		captureErrors: true,
 		maxQueue: 3000,
 		maxRequestChars: 200000,
 		errorsPerMinute: 30,
@@ -372,9 +379,11 @@
 		_sessions.push(this);
 
 		installHooks();
-		_earlyErrors.splice(0).forEach(function (entry) {
-			self.reportError(entry);
-		});
+		if (this.options.captureErrors !== false) {
+			_earlyErrors.splice(0).forEach(function (entry) {
+				self.reportError(entry);
+			});
+		}
 
 		collectDeviceInfo().then(function (info) {
 			self.info = Q.extend(info, self.options.info || {}, {
@@ -402,6 +411,7 @@
 		};
 		window.addEventListener('pagehide', this._onPageHide);
 
+		this._firstUploadPending = true;
 		this.record({ k: 'ev', t: this.startTime, e: 'start' });
 		return this;
 	};
@@ -546,6 +556,12 @@
 			if (raw.reasons.length) sample.h.r = raw.reasons;
 			self.record(sample);
 			self.emit('sample', sample);
+			if (self._firstUploadPending && self.running) {
+				//don't wait for uploadInterval: connections shorter than it would otherwise
+				//depend only on the final upload when the page closes, which can fail
+				self._firstUploadPending = false;
+				self.upload();
+			}
 		}).then(function () {
 			self._sampling = false;
 		}, function (e) {

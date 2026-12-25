@@ -3116,3 +3116,28 @@
 .live-editor-stream-to-section-conf .live-editor-rec-settings-param select{
     width: 100%;
 }
+/* livestream diagnostics status in the editor header (see renderDiagnosticsStatus in livestreamingEditor.js) */
+.live-editor-dialog-header .live-editor-dialog-header-diagnostics {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 10px;
+    font-size: 13px;
+    font-weight: normal;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.live-editor-dialog-header .live-editor-dialog-header-diagnostics::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #0aac23;
+}
+.live-editor-dialog-header .live-editor-diagnostics-fair::before {
+    background: #fbb315;
+}
+.live-editor-dialog-header .live-editor-diagnostics-poor::before {
+    background: #dc3c3d;
+}

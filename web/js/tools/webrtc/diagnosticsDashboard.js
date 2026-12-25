@@ -15,6 +15,7 @@
 	 * @param {String} [options.sessionId] session to show, defaults to the latest
 	 * @param {Number} [options.pollInterval=10000] ms between updates while the session is live
 	 * @param {Boolean} [options.fullPageLink=false] show link to the dashboard page (meeting/diagnostics)
+	 * @param {String} [options.kind="webrtc"] what to show: "webrtc" (the call) or "livestream" (livestreaming editor)
 	 */
 	Q.Tool.define("Media/webrtc/diagnostics", function (options) {
 		var tool = this;
@@ -35,6 +36,7 @@
 		sessionId: null,
 		pollInterval: 10000,
 		fullPageLink: false,
+		kind: 'webrtc',
 		onLoad: new Q.Event()
 	},
 	{
@@ -43,7 +45,24 @@
 			var el = tool.element;
 			el.innerHTML = '';
 			var header = tool.headerEl = make('div', 'Media_diagnostics_header');
-			var title = make('div', 'Media_diagnostics_title', tool.getText('dashboardTitle', 'Call diagnostics'));
+			var title = tool.titleEl = make('div', 'Media_diagnostics_title');
+			tool.kindButtons = {};
+			var kinds = make('div', 'Media_diagnostics_kinds');
+			kinds.setAttribute('role', 'group');
+			kinds.setAttribute('aria-label', 'Data');
+			[['webrtc', 'Call'], ['livestream', 'Livestreaming']].forEach(function (k) {
+				var button = tool.kindButtons[k[0]] = make('button', 'Media_diagnostics_kind', k[1]);
+				button.type = 'button';
+				button.addEventListener('click', function () {
+					if (tool.state.kind === k[0]) return;
+					tool.state.kind = k[0];
+					tool.state.sessionId = null;
+					tool.selectedKey = null;
+					tool.updateKind();
+					tool.load(true);
+				});
+				kinds.appendChild(button);
+			});
 			tool.sessionSelect = make('select', 'Media_diagnostics_session');
 			tool.sessionSelect.setAttribute('aria-label', 'Session');
 			tool.sessionSelect.addEventListener('change', function () {
@@ -57,14 +76,13 @@
 			var download = make('button', 'Media_diagnostics_button', 'Download JSON');
 			download.addEventListener('click', function () { tool.download(); });
 			header.appendChild(title);
+			header.appendChild(kinds);
 			header.appendChild(tool.sessionSelect);
 			header.appendChild(tool.statusEl);
 			header.appendChild(refresh);
 			header.appendChild(download);
 			if (tool.state.fullPageLink) {
-				var link = make('a', 'Media_diagnostics_button', 'Open full page');
-				link.href = Q.url('meeting/diagnostics') + '?publisherId=' + encodeURIComponent(tool.state.publisherId)
-					+ '&room=' + encodeURIComponent(tool.state.streamName.replace('Media/webrtc/', ''));
+				var link = tool.fullPageLinkEl = make('a', 'Media_diagnostics_button', 'Open full page');
 				link.target = '_blank';
 				link.rel = 'noopener';
 				header.appendChild(link);
@@ -77,6 +95,24 @@
 			el.appendChild(tool.summaryEl);
 			el.appendChild(tool.tableEl);
 			el.appendChild(tool.detailsEl);
+			tool.updateKind();
+		},
+
+		updateKind: function () {
+			var tool = this;
+			var kind = tool.state.kind;
+			tool.titleEl.textContent = kind === 'livestream'
+				? tool.getText('livestreamDashboardTitle', 'Livestream diagnostics')
+				: tool.getText('dashboardTitle', 'Call diagnostics');
+			if (tool.fullPageLinkEl) {
+				tool.fullPageLinkEl.href = Q.url('meeting/diagnostics') + '?publisherId=' + encodeURIComponent(tool.state.publisherId)
+					+ '&room=' + encodeURIComponent(tool.state.streamName.replace('Media/webrtc/', ''))
+					+ (kind === 'livestream' ? '&kind=livestream' : '');
+			}
+			Q.each(tool.kindButtons, function (k, button) {
+				button.setAttribute('aria-pressed', k === kind ? 'true' : 'false');
+				button.classList.toggle('Media_diagnostics_kindActive', k === kind);
+			});
 		},
 
 		getText: function (key, fallback) {
@@ -98,7 +134,9 @@
 				tool.offsets = {};
 			}
 			tool.statusEl.textContent = 'Loading…';
+			var requestKind = state.kind;
 			Q.req('Media/webrtc', ['diagnostics'], function (err, response) {
+				if (requestKind !== state.kind) return; //kind was switched while loading
 				var msg = Q.firstErrorMessage(err, response && response.errors);
 				if (msg) {
 					tool.statusEl.textContent = msg;
@@ -127,6 +165,7 @@
 					publisherId: state.publisherId,
 					streamName: state.streamName,
 					sessionId: state.sessionId || '',
+					kind: state.kind,
 					offsets: JSON.stringify(tool.offsets)
 				}
 			});
@@ -182,7 +221,9 @@
 				tool.summaryEl.innerHTML = '';
 				tool.tableEl.innerHTML = '';
 				tool.detailsEl.innerHTML = '';
-				tool.detailsEl.appendChild(make('div', 'Media_diagnostics_empty', 'No diagnostics data for this session yet.'));
+				tool.detailsEl.appendChild(make('div', 'Media_diagnostics_empty', tool.state.kind === 'livestream'
+					? 'No livestreaming or recording diagnostics for this session. They are collected while the livestreaming editor streams or records.'
+					: 'No diagnostics data for this session yet.'));
 				return;
 			}
 			if (!tool.selectedKey || !tool.connections[tool.selectedKey]) tool.selectedKey = keys[0];
@@ -212,19 +253,27 @@
 			var el = this.summaryEl;
 			el.innerHTML = '';
 			var users = {};
-			var errors = 0, devicePoor = 0, networkPoor = 0;
+			var errors = 0, devicePoor = 0, networkPoor = 0, outputErrors = 0;
 			summaries.forEach(function (s) {
 				users[s.userId] = true;
 				errors += s.errors;
+				outputErrors += s.outputErrors;
 				if (s.deviceWorst === 'poor') devicePoor++;
 				if (s.networkWorst === 'poor') networkPoor++;
 			});
-			[
+			var tiles = this.state.kind === 'livestream' ? [
+				['Streamers', Object.keys(users).length, summaries.length + ' streaming / recording run' + (summaries.length == 1 ? '' : 's')],
+				['Overloaded devices', devicePoor, 'had "poor" device health'],
+				['Unstable streams', networkPoor, 'had "poor" stream connection'],
+				['Output errors', outputErrors, 'from ffmpeg and RTMP endpoints'],
+				['Errors', errors, 'console and uncaught errors']
+			] : [
 				['Participants', Object.keys(users).length, summaries.length + ' connections'],
 				['Overloaded devices', devicePoor, 'had "poor" device health'],
 				['Poor connections', networkPoor, 'had "poor" network health'],
 				['Errors', errors, 'console and uncaught errors']
-			].forEach(function (tile) {
+			];
+			tiles.forEach(function (tile) {
 				var t = make('div', 'Media_diagnostics_tile');
 				t.appendChild(make('div', 'Media_diagnostics_tileLabel', tile[0]));
 				t.appendChild(make('div', 'Media_diagnostics_tileValue', String(tile[1])));
@@ -243,9 +292,14 @@
 
 		renderTable: function (summaries) {
 			var tool = this;
+			var livestream = tool.state.kind === 'livestream';
+			var extraColumns = livestream
+				? [['Outputs', 'outputs'], ['Canvas fps (avg)', 'fps'], ['Output errors', 'outputErrors']]
+				: [['Encoder', 'encoder'], ['Decoder', 'decoder'], ['Relay', 'relay']];
 			var table = make('table', 'Media_diagnostics_table');
 			var head = make('tr');
-			['Participant', 'Device', 'Browser', 'Cores / memory', 'Joined', 'Duration', 'Device now (worst)', 'Network now (worst)', 'Encoder', 'Decoder', 'Relay', 'Errors'].forEach(function (h) {
+			[livestream ? 'Streamer' : 'Participant', 'Device', 'Browser', 'Cores / memory', livestream ? 'Started' : 'Joined', 'Duration',
+				'Device now (worst)', livestream ? 'Stream now (worst)' : 'Network now (worst)'].concat(extraColumns.map(function (c) { return c[0]; }), ['Errors']).forEach(function (h) {
 				head.appendChild(make('th', null, h));
 			});
 			var thead = make('thead');
@@ -265,8 +319,9 @@
 				});
 				tr.appendChild(healthCell(s.deviceNow, s.deviceWorst));
 				tr.appendChild(healthCell(s.networkNow, s.networkWorst));
-				[s.encoder, s.decoder, s.relay].forEach(function (v) {
-					tr.appendChild(make('td', null, v || '—'));
+				extraColumns.forEach(function (column) {
+					var v = s[column[1]];
+					tr.appendChild(make('td', column[1] === 'outputErrors' && v ? 'Media_diagnostics_errorsCount' : null, v || v === 0 ? String(v) : '—'));
 				});
 				tr.appendChild(make('td', s.errors ? 'Media_diagnostics_errorsCount' : null, String(s.errors)));
 				var select = function () {
@@ -303,7 +358,10 @@
 				['Network', info.connection ? [info.connection.type, info.connection.effectiveType].filter(Boolean).join(' / ') : null],
 				['Pressure API', info.pressureApi == null ? null : (info.pressureApi ? 'supported' : 'not supported')],
 				['Video codecs', info.videoCodecs ? info.videoCodecs.map(function (m) { return m.replace('video/', ''); }).join(', ') : null],
-				['Mobile', info.mobile == null ? null : (info.mobile ? 'yes' : 'no')]
+				['Mobile', info.mobile == null ? null : (info.mobile ? 'yes' : 'no')],
+				['Streaming codec', info.streamingCodec],
+				['WebCodecs', info.webCodecs == null ? null : (info.webCodecs ? 'supported' : 'not supported')],
+				['Canvas', canvasSize(c.samples)]
 			].forEach(function (row) {
 				if (row[1] == null || row[1] === '') return;
 				var item = make('div', 'Media_diagnostics_infoItem');
@@ -320,10 +378,10 @@
 				var domain = [samples[0].at, samples[samples.length - 1].at];
 				if (domain[1] - domain[0] < 60000) domain[1] = domain[0] + 60000;
 				var gap = 3 * Math.max(5000, medianInterval(samples));
-				el.appendChild(tool.healthStrip(samples, domain, gap));
+				el.appendChild(tool.healthStrip(samples, domain, gap, tool.state.kind === 'livestream' ? 'Stream' : 'Network'));
 				var grid = make('div', 'Media_diagnostics_charts');
 				el.appendChild(grid);
-				chartDefinitions(samples).forEach(function (def) {
+				(tool.state.kind === 'livestream' ? livestreamChartDefinitions(samples) : chartDefinitions(samples)).forEach(function (def) {
 					if (!def.series.some(function (s) { return s.points.some(function (p) { return p[1] != null; }); })) return;
 					var chart = lineChart(Q.extend({ domain: domain, gap: gap, onHover: function (t) {
 						tool.charts.forEach(function (ch) { ch.showAt(t); });
@@ -337,9 +395,9 @@
 			el.appendChild(tool.eventsList(c));
 		},
 
-		healthStrip: function (samples, domain, gap) {
+		healthStrip: function (samples, domain, gap, networkLabel) {
 			var wrap = make('div', 'Media_diagnostics_strip');
-			[['Device', 'd'], ['Network', 'n']].forEach(function (row) {
+			[['Device', 'd'], [networkLabel || 'Network', 'n']].forEach(function (row) {
 				var line = make('div', 'Media_diagnostics_stripRow');
 				line.appendChild(make('span', 'Media_diagnostics_stripLabel', row[0]));
 				var bar = make('div', 'Media_diagnostics_stripBar');
@@ -397,14 +455,20 @@
 			var section = make('div', 'Media_diagnostics_section');
 			section.appendChild(make('h3', null, 'Events'));
 			var list = make('div', 'Media_diagnostics_events');
+			var livestream = this.state.kind === 'livestream';
 			var describe = {
-				start: function () { return 'Diagnostics started'; },
-				stop: function () { return 'Left the call'; },
+				start: function () { return livestream ? 'Streaming / recording started' : 'Diagnostics started'; },
+				stop: function () { return livestream ? 'Streaming / recording ended' : 'Left the call'; },
+				'output-error': function (e) { return (e.o === 'rec' ? 'Server recording' : 'Stream') + ': ' + e.msg; },
+				'output-exit': function (e) {
+					return (e.o === 'rec' ? 'Server recording' : 'Stream') + ': ffmpeg on server ' + (e.ended ? 'stopped' : 'stopped unexpectedly')
+						+ (e.code != null ? ' (code ' + e.code + ')' : '') + (e.signal ? ' (' + e.signal + ')' : '');
+				},
 				cpu: function (e) { return 'CPU pressure: ' + (e.prev || '—') + ' → ' + e.v; },
 				health: function (e) { return 'Health: device ' + e.d + ', network ' + e.n + (e.r && e.r.length ? ' (' + e.r.join(', ') + ')' : ''); },
 				notice: function (e) { return 'User was notified about ' + e.v + ' problems'; }
 			};
-			c.events.slice(-300).reverse().forEach(function (e) {
+			c.events.slice().sort(function (a, b) { return a.at - b.at; }).slice(-300).reverse().forEach(function (e) {
 				var row = make('div', 'Media_diagnostics_event');
 				row.appendChild(make('span', 'Media_diagnostics_time', formatTime(e.at)));
 				row.appendChild(make('span', null, describe[e.e] ? describe[e.e](e) : e.e));
@@ -419,12 +483,13 @@
 			var blob = new Blob([JSON.stringify({
 				publisherId: tool.state.publisherId,
 				streamName: tool.state.streamName,
+				kind: tool.state.kind,
 				sessionId: tool.state.sessionId,
 				connections: tool.connections
 			}, null, 1)], { type: 'application/json' });
 			var a = document.createElement('a');
 			a.href = URL.createObjectURL(blob);
-			a.download = 'diagnostics-' + tool.state.streamName.replace(/\W+/g, '_') + '-' + tool.state.sessionId + '.json';
+			a.download = 'diagnostics-' + tool.state.kind + '-' + tool.state.streamName.replace(/\W+/g, '_') + '-' + tool.state.sessionId + '.json';
 			document.body.appendChild(a);
 			a.click();
 			setTimeout(function () {
@@ -512,8 +577,15 @@
 		var samples = c.samples;
 		var first = samples[0], last = samples[samples.length - 1];
 		var worst = { d: 0, n: 0 };
-		var encoders = [], decoders = [], relay = false;
+		var encoders = [], decoders = [], relay = false, outputs = [], fps = [];
 		samples.forEach(function (s) {
+			(s.o || []).forEach(function (o) {
+				outputs.push(outputLabel(o));
+			});
+			(s.rec || []).forEach(function (r) {
+				outputs.push({ video: 'video recording', audio: 'audio recording', local: 'local recording', p2p: 'p2p broadcast' }[r] || r);
+			});
+			if (s.r && s.r.fps != null) fps.push(s.r.fps);
 			if (s.h) {
 				worst.d = Math.max(worst.d, LEVEL_INDEX[s.h.d] || 0);
 				worst.n = Math.max(worst.n, LEVEL_INDEX[s.h.n] || 0);
@@ -546,6 +618,9 @@
 			encoder: unique(encoders).slice(0, 3).join(', '),
 			decoder: unique(decoders).slice(0, 3).join(', '),
 			relay: samples.length ? (relay ? 'yes' : 'no') : null,
+			outputs: unique(outputs).join(', '),
+			fps: fps.length ? Math.round(avg(fps) * 10) / 10 : null,
+			outputErrors: c.events.filter(function (e) { return e.e === 'output-error'; }).length,
 			errors: c.errors.reduce(function (total, e) { return total + (e.n || 1); }, 0)
 		};
 	}
@@ -641,6 +716,109 @@
 					series('Sent', SERIES[0], function (s) { return sum((s.out || []).map(function (o) { return o.kbps; })); }),
 					series('Received', SERIES[1], function (s) { return sum((s.in || []).map(function (i) { return i.kbps; })); })
 				]
+			}
+		];
+	}
+
+	function outputLabel(o) {
+		if (o.type === 'rec') return 'Server recording';
+		return 'Stream to ' + (o.tg && o.tg.length ? o.tg.join(' + ') : o.id);
+	}
+
+	function canvasSize(samples) {
+		for (var i = samples.length - 1; i >= 0; i--) {
+			if (samples[i].r && samples[i].r.w) return samples[i].r.w + '×' + samples[i].r.h;
+		}
+		return null;
+	}
+
+	/**
+	 * Charts of a livestreaming / recording run, one measure per chart.
+	 * Outputs (streams to RTMP endpoints, server recording) get series colors in order of appearance.
+	 */
+	function livestreamChartDefinitions(samples) {
+		var cpuLevels = { nominal: 0, fair: 1, serious: 2, critical: 3 };
+		var outputIds = [], labels = {};
+		samples.forEach(function (s) {
+			(s.o || []).forEach(function (o) {
+				if (outputIds.indexOf(o.id) === -1) outputIds.push(o.id);
+				if (!labels[o.id]) labels[o.id] = outputLabel(o);
+			});
+		});
+		outputIds = outputIds.slice(0, SERIES.length);
+		function series(name, color, fn) {
+			return {
+				name: name,
+				color: color,
+				points: samples.map(function (s) { return [s.at, fn(s)]; })
+			};
+		}
+		function perOutput(fn) {
+			return outputIds.map(function (id, i) {
+				return series(labels[id], SERIES[i], function (s) {
+					var o = (s.o || []).filter(function (o) { return o.id === id; })[0];
+					return o ? fn(o) : null;
+				});
+			});
+		}
+		return [
+			{
+				title: 'CPU pressure', unit: '', step: true, yMax: 3,
+				yLabels: ['nominal', 'fair', 'serious', 'critical'],
+				series: [series('CPU pressure', SERIES[0], function (s) { return s.cpu ? cpuLevels[s.cpu] : null; })]
+			},
+			{
+				title: 'Main thread lag', unit: 'ms',
+				series: [series('Max lag', SERIES[0], function (s) { return s.hidden ? null : s.lag; })]
+			},
+			{
+				title: 'Canvas frame rate', unit: 'fps',
+				series: [
+					series('Drawn', SERIES[0], function (s) { return s.r ? s.r.fps : null; }),
+					series('Captured track', SERIES[1], function (s) { return s.trk ? s.trk.fps : null; })
+				]
+			},
+			{
+				title: 'Canvas draw time per frame', unit: 'ms',
+				series: [
+					series('Average', SERIES[0], function (s) { return s.r ? s.r.drawMs : null; }),
+					series('Max', SERIES[1], function (s) { return s.r ? s.r.drawMax : null; })
+				]
+			},
+			{
+				title: 'Canvas frames not drawn in time', unit: '%',
+				series: [
+					series('Late', SERIES[0], function (s) { return s.r ? s.r.late : null; }),
+					series('Skipped (previous frame still drawing)', SERIES[1], function (s) { return s.r ? s.r.skip : null; })
+				]
+			},
+			{
+				title: 'Encoded frame rate', unit: 'fps',
+				series: perOutput(function (o) { return o.encFps; })
+			},
+			{
+				title: 'Encoder behind real time', unit: 's',
+				series: perOutput(function (o) { return o.behind; })
+			},
+			{
+				title: 'Upload to server', unit: 'kbps',
+				series: perOutput(function (o) { return o.kbps; })
+			},
+			{
+				title: 'Upload backlog', unit: 'KB',
+				series: perOutput(function (o) { return o.buf != null ? Math.round(o.buf / 1024) : null; })
+			},
+			{
+				title: 'Server: ffmpeg speed (1 = real time)', unit: 'x',
+				series: perOutput(function (o) { return o.srv && o.srv.speed != null ? o.srv.speed : null; })
+			},
+			{
+				title: 'Server: ffmpeg output frame rate', unit: 'fps',
+				series: perOutput(function (o) { return o.srv && o.srv.fps != null ? o.srv.fps : null; })
+			},
+			{
+				title: 'Server: bitrate to RTMP endpoints', unit: 'kbps',
+				series: perOutput(function (o) { return o.srv && o.srv.kbps != null ? o.srv.kbps : null; })
 			}
 		];
 	}

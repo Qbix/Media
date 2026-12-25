@@ -8043,6 +8043,15 @@
             return _diagnostics;
         }
 
+        /**
+         * Diagnostics options from server (Media/webrtc/diagnostics config), e.g. for livestreaming editor diagnostics
+         * @method diagnosticsOptions
+         * @return {Object|null} {enabled, sampleInterval, uploadInterval, captureLogs}
+         */
+        module.diagnosticsOptions = function () {
+            return _diagnosticsOptions;
+        }
+
         module.getWebrtcSignalingLib = function () {
             return webrtcSignalingLib;
         }

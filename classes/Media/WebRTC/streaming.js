@@ -64,6 +64,10 @@ module.exports = function (io) {
         let rtmpUrls = rtmpUrlsData.map(function (rtmpData) {
             return rtmpData.rtmpUrl;
         });
+        //labels used instead of rtmp urls (they contain stream keys) in diagnostics sent to the user
+        streamingUser.endpoints = rtmpUrlsData.map(function (rtmpData, i) {
+            return { url: rtmpData.rtmpUrl, label: 'endpoint ' + (i + 1) + (rtmpData.type ? ' (' + rtmpData.type + ')' : '') };
+        });
         
         if (livestreamStreamData && livestreamStreamData.publisherId != null && livestreamStreamData.streamName != null) {
             postStartMessageAndBeginLivestreaming(livestreamStreamData);
@@ -265,6 +269,8 @@ module.exports = function (io) {
                 }
             }
 
+            startStatsReporting(streamingUser);
+
             function createFfmpegProcess() {
                 if (!streamingUser.passThrough) {
                     streamingUser.passThrough = new PassThrough();
@@ -357,6 +363,10 @@ module.exports = function (io) {
 
                 ffmpeg = child_process.spawn('ffmpeg', params, { detached: true });
                 streamingUser.ffmpegProcess = ffmpeg;
+                if (streamingUser.diagnostics) {
+                    streamingUser.diagnostics.starts++;
+                    streamingUser.diagnostics.stderr = '';
+                }
 
                 /*ffmpeg -re -i SampleM.flv -acodec libmp3lame -ar 44100 -b:a 128k \
   -pix_fmt yuv420p -profile:v baseline -s 426x240 -bufsize 6000k \
@@ -368,6 +378,10 @@ module.exports = function (io) {
                 // If FFmpeg stops for any reason, close the WebSocket connection.
                 ffmpeg.on('close', (code, signal) => {
                     //console.log(streamingUser.socket.id + ' FFmpeg child process closed, code ' + code + ', signal ' + signal);
+                    if (streamingUser.diagnostics) {
+                        streamingUser.diagnostics.exit = { code: code, signal: signal, ended: !!streamingUser.ended };
+                        sendStats(streamingUser);
+                    }
 
                     //if ffmpeg did not end by a user but by some error, post message to the user about an error
                     if (!streamingUser.ended) {
@@ -386,6 +400,7 @@ module.exports = function (io) {
                 // FFmpeg outputs all of its messages to STDERR.  Let's log them to the console.
                 ffmpeg.stderr.on('data', (data) => {
                     //console.log(streamingUser.socket.id + ' FFmpeg STDERR:', data.toString());
+                    parseFfmpegOutput(streamingUser, data);
                 });
 
                 
@@ -405,6 +420,7 @@ module.exports = function (io) {
         }
 
         function killFFmpegProcess(streamingUser) {
+            stopStatsReporting(streamingUser);
             if (streamingUser.placeholderInterval) {
                 clearInterval(streamingUser.placeholderInterval);
                 streamingUser.placeholderInterval = null;
@@ -460,13 +476,20 @@ module.exports = function (io) {
 
                 if (data.lastSequenceNumber <= streamingUser.lastSequenceNumber) {
                     //console.log('dropping stale chunk, client seq:', data.lastSequenceNumber, 'server seq:', streamingUser.lastSequenceNumber);
+                    if (streamingUser.diagnostics) streamingUser.diagnostics.staleChunks++;
                     return;
                 }
 
                 if (data.lastVideoTimestamp <= streamingUser.lastVideoTimestamp ||
                     data.lastAudioTimestamp <= streamingUser.lastAudioTimestamp) {
                     //console.log('dropping stale chunk by timestamp, client video ts:', data.lastVideoTimestamp, 'server video ts:', streamingUser.lastVideoTimestamp);
+                    if (streamingUser.diagnostics) streamingUser.diagnostics.staleChunks++;
                     return;
+                }
+
+                if (streamingUser.diagnostics) {
+                    let payload = data && data.payload !== undefined ? data.payload : data;
+                    streamingUser.diagnostics.bytesIn += (payload && (payload.length || payload.byteLength || payload.size)) || 0;
                 }
 
                 if (data.lastSequenceNumber != null) {
@@ -558,6 +581,131 @@ module.exports = function (io) {
             });
         }
     });
+
+    /*
+     * Diagnostics of the livestream for the streaming user (see web/js/diagnostics/livestreamProbe.js).
+     * ffmpeg progress (fps, bitrate, speed, dropped/duplicated frames) and ffmpeg errors are sent to the
+     * user's streaming socket as "Media/webrtc/streamingStats" every STATS_INTERVAL ms.
+     * RTMP urls contain stream keys, so they are never sent back: they are replaced with endpoint labels.
+     */
+    const STATS_INTERVAL = 5000;
+    const MAX_ERRORS_PER_REPORT = 20;
+    const FFMPEG_ERROR = /error|fail|refused|broken pipe|timed out|timeout|reset by peer|could not|unable to|invalid|end of file|denied|not found|unauthorized|forbidden/i;
+
+    function startStatsReporting(streamingUser) {
+        if (streamingUser.diagnostics) return;
+        streamingUser.diagnostics = {
+            stderr: '',
+            progress: null,
+            errors: [],
+            errorsSkipped: 0,
+            bytesIn: 0,
+            staleChunks: 0,
+            starts: 0,
+            exit: null,
+            lastSent: Date.now()
+        };
+        streamingUser.diagnosticsInterval = setInterval(function () {
+            sendStats(streamingUser);
+        }, STATS_INTERVAL);
+    }
+
+    function stopStatsReporting(streamingUser) {
+        if (streamingUser.diagnosticsInterval) {
+            clearInterval(streamingUser.diagnosticsInterval);
+            streamingUser.diagnosticsInterval = null;
+        }
+        if (streamingUser.diagnostics) sendStats(streamingUser);
+    }
+
+    function redactEndpoints(streamingUser, text) {
+        let endpoints = streamingUser.endpoints || [];
+        for (let i = 0; i < endpoints.length; i++) {
+            if (endpoints[i].url) text = text.split(endpoints[i].url).join('[' + endpoints[i].label + ']');
+        }
+        return text.replace(/rtmps?:\/\/[^\s'"]+/gi, '[rtmp endpoint]');
+    }
+
+    function parseFfmpegOutput(streamingUser, data) {
+        let d = streamingUser.diagnostics;
+        if (!d) return;
+        try {
+            d.stderr += data.toString();
+            //progress lines end with \r, messages with \n
+            let lines = d.stderr.split(/[\r\n]+/);
+            d.stderr = lines.pop();
+            if (d.stderr.length > 10000) d.stderr = '';
+            for (let i = 0; i < lines.length; i++) {
+                let line = lines[i].trim();
+                if (!line) continue;
+                if (/^(frame|size)=/.test(line)) {
+                    let progress = {};
+                    let re = /(\w+)=\s*(\S+)/g, m;
+                    while ((m = re.exec(line)) !== null) progress[m[1]] = m[2];
+                    d.progress = progress;
+                } else if (FFMPEG_ERROR.test(line)) {
+                    if (d.errors.length >= MAX_ERRORS_PER_REPORT) {
+                        d.errorsSkipped++;
+                    } else {
+                        d.errors.push({ t: Date.now(), msg: redactEndpoints(streamingUser, line).substring(0, 300) });
+                    }
+                }
+            }
+        } catch (e) {
+            log('parseFfmpegOutput failed', e);
+        }
+    }
+
+    function parseKbps(value) {
+        //e.g. "2463.4kbits/s"
+        let n = parseFloat(value);
+        if (!isFinite(n)) return null;
+        if (/mbits/i.test(value)) n *= 1000;
+        return Math.round(n);
+    }
+
+    function sendStats(streamingUser) {
+        let d = streamingUser.diagnostics;
+        if (!d || !streamingUser.socket) return;
+        try {
+            let t = Date.now();
+            let seconds = Math.max(0.001, (t - d.lastSent) / 1000);
+            let p = d.progress || {};
+            let report = {
+                t: t,
+                inKbps: Math.round(d.bytesIn * 8 / 1000 / seconds),
+                stale: d.staleChunks,
+                placeholder: !!streamingUser.placeholderInterval,
+                starts: d.starts,
+                running: !!(streamingUser.ffmpegProcess && streamingUser.ffmpegProcess.exitCode === null)
+            };
+            if (d.progress) {
+                report.ff = {
+                    frame: parseInt(p.frame) || 0,
+                    fps: parseFloat(p.fps) || 0,
+                    kbps: parseKbps(p.bitrate),
+                    speed: parseFloat(p.speed) || null,
+                    drop: parseInt(p.drop) || 0,
+                    dup: parseInt(p.dup) || 0,
+                    time: p.time && p.time !== 'N/A' ? p.time : null
+                };
+            }
+            if (d.errors.length) report.errors = d.errors;
+            if (d.errorsSkipped) report.errorsSkipped = d.errorsSkipped;
+            if (d.exit) report.exit = d.exit;
+            d.errors = [];
+            d.errorsSkipped = 0;
+            d.bytesIn = 0;
+            d.staleChunks = 0;
+            d.exit = null;
+            d.lastSent = t;
+            if (streamingUser.socket.connected) {
+                streamingUser.socket.emit('Media/webrtc/streamingStats', report);
+            }
+        } catch (e) {
+            log('sendStats failed', e);
+        }
+    }
 
     function patchMoofForPlaceholder(moof, videoTimestamp, audioTimestamp, sequenceNumber) {
         const patched = new Uint8Array(moof);
