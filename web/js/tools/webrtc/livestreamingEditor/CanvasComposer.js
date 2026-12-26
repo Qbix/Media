@@ -620,12 +620,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             audioStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : null;
             audioStreamSource.active = true;
 
-
-            newSource.audioSource = audioComposer.addSource({
-                    sourceType: 'webrtcaudio',
-                    participant: newSource.participant
-                }, scene);
-
             newUser.tracksStale = false;
             return newUser;
         }
@@ -2873,7 +2867,7 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
                 _sources.set(newAudio.id, newAudio)
 
-                if(!track.participant.isLocal) {
+                if(!track.participant.isLocal || (track.participant.isLocal && track.purpose == 'screenAudio')) {
                     log('addSource audio: webrtc', audioContext.state, audioContext)
 
                     if(this.gainNode == null && this.analyserNode == null) {
