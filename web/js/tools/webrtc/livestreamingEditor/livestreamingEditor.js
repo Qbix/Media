@@ -773,7 +773,6 @@
 
                         for (let s in scenes) {
                             log('CONTROLS ADD SCENES', scenes[s])
-                            log('CONTROLS ADD SOURCES', scenes[s].sources)
                             let sceneAlreadyExists = false;
                             for (let e in _scenesList) {
                                 if (_scenesList[e].sceneInstance == scenes[s]) sceneAlreadyExists = true;
@@ -1268,7 +1267,6 @@
                     var _layoutsListDropDownCon = null;
                     var _layoutsListSelect = null;
                     var _layoutsListCustomSelect = null;
-                    var _autoSwitchToScreensharingLayoutAndBack = false;
                     var _participantsList = null;
                     var _webrtcGroupPromise = null; // pending creation of this scene's webrtc group (first visit)
                     var _webrtcListGroups = [];
@@ -2240,35 +2238,6 @@
 
 
                         function updateParticipantItem(participantOrListItem) {
-                            function AdditionalListItem(sourceInstance) {
-                                var _listItemContext = this;
-                                this.sourceInstance = sourceInstance;
-                                this.sourceEl = null;
-                                this.visibilityIconEl = null;
-                                this.listType = 'additionalParticipantVideo';
-                                this.show = function () {
-                                    tool.canvasComposer.videoComposer.showSource(_listItemContext.sourceInstance);
-                                    _listItemContext.switchVisibilityIcon(true);
-                                };
-                                this.hide = function () {
-                                    tool.canvasComposer.videoComposer.hideSource(_listItemContext.sourceInstance);
-                                    _listItemContext.switchVisibilityIcon(false);
-                                };
-                                this.switchVisibilityIcon = function (visibility) {
-                                    if (visibility === true) {
-                                        this.visibilityIconEl.innerHTML = tool.icons.visible;
-                                    } else if (visibility === false) {
-                                        this.visibilityIconEl.innerHTML = tool.icons.hidden;
-                                    }
-                                };
-                                this.toggleVisibility = function () {
-                                    if (_listItemContext.sourceInstance.active == true) {
-                                        _listItemContext.hide();
-                                    } else {
-                                        _listItemContext.show();
-                                    }
-                                };
-                            }
                             //log('ParticipantsList: updateParticipantItem');
                             var item;
                             if(participantOrListItem.constructor.name == 'ListItem') {
@@ -2394,35 +2363,6 @@
 
                     declareOrRefreshEventHandlers();
 
-                    _scene.sceneInstance.eventDispatcher.on('sourceAdded', function (source) {
-                        log('SCENE EVENT: SOURCE ADDED', source)
-                        let activeScene = scenesInterface.getActive();
-                        if(_scene == activeScene && source.screenSharing && source.isNewSourceOnCanvas) {
-                            log('SCENE EVENT: CHANGE LAYOUT', source)
-                            _layoutsListCustomSelect.value = _selectedLayout = 'sideScreenSharing';
-                            _autoSwitchToScreensharingLayoutAndBack = true;
-                        }
-                    })
-                    _scene.sceneInstance.eventDispatcher.on('sourceRemoved', function (source) {
-                        log('SCENE EVENT: SOURCE REMOVED', source)
-                        if(source.sourceType != 'webrtc') {
-                            return;
-                        }
-                        let webrtcGroup = source.parentGroup;
-                        let allWebrtcSources = webrtcGroup.getChildSources('webrtc');
-
-                        let anotherScreensharingExists = false;
-                        for (let i in allWebrtcSources) {
-                            if(allWebrtcSources[i].screenSharing) {
-                                anotherScreensharingExists = true;
-                                break;
-                            }
-                        }
-
-                        if(webrtcGroup.currentLayoutMode != 'audioOnly' && !anotherScreensharingExists && _autoSwitchToScreensharingLayoutAndBack) {
-                            _layoutsListCustomSelect.value = webrtcGroup.prevLayout;
-                        }
-                    })
                     _scene.sceneInstance.eventDispatcher.on('sourceMoved', function (source) {
                         log('SCENE EVENT: SOURCE MOVED')
                         //updateSourceControlPanelButtons(); 
@@ -3586,7 +3526,6 @@
                         listSelect.addEventListener('change', function (e) {                            
                             if(e instanceof Event) {
                                 selectLayout(e.target.value, { selectedManually: true });
-                                _autoSwitchToScreensharingLayoutAndBack = false;
                             }
                         });
 

@@ -36,16 +36,10 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         var sceneInstance = this;
         this.id = generateId();
         this.title = null;
-        this.sceneItems = [];
-        this.sources = []; //usual user's visual and audio sources. This array corresponds to the list of sources in user's interface.
-        this.removedWebrtcSources = []; //for tracking which sources were removed from canvas
-        this.visualSources = []; //this array contains list onf visual sources from this.sources array. Any changes regarding visual sources in this.sources will cause changes in this.visualSources.
-        this.additionalSources = []; //for titles
+        this.sceneItems = []; //SceneItems placing global sources (_sources) on this scene (index 0 = on top)
+        this.visualSources = []; //draw list built from sceneItems by updateVisualSourcesOrdering (webrtc groups expanded into participant items)
         this.overlayItems = []; //SceneItems drawn over everything else: watermarks, reactions (index 0 = on top)
-        this.backgroundSources = []; //for backgrounds
-        this.webrtcAudioSources = [];
-        this.audioSources = [];
-        this.videoAudioSources = [];
+        this.backgroundSources = []; //for backgrounds (not migrated to SceneItems yet)
         this.eventDispatcher = new EventSystem();
         this.eventDispatcher.on('sourceAdded', updateVisualSourcesOrdering)
         this.eventDispatcher.on('sourceRemoved', updateVisualSourcesOrdering)
@@ -54,11 +48,9 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
         this.updateVisualSourcesOrdering = updateVisualSourcesOrdering;
 
         function updateVisualSourcesOrdering() {
-            //log('updateVisualSourcesOrdering START', sceneInstance.sources);
             let visualSources = [];
 
             //get all visual sourcesa
-            //for(let i = sceneInstance.sources.length - 1; i >= 0; i--) {
             for(let i in sceneInstance.sceneItems) {
                 let sceneItem = sceneInstance.sceneItems[i];
                 //log('updateVisualSourcesOrdering for', source);
@@ -135,42 +127,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         }
 
-        this.eventDispatcher.on('sourceRemoved', function (removedSource) {
-            log('sourceRemoved', removedSource)
-            function removeChildSources(parentSources) {
-                log('removeChildSources', parentSources)
-
-                var nextToRemove = [];
-                for(let c in parentSources) {
-                    let parentSource = parentSources[c];
-
-                    let scene = sceneInstance;
-                    for (let i = scene.sources.length - 1; i >= 0; i--) {
-                        let source = scene.sources[i];
-                        if (source.parentGroup == parentSource) {
-                            nextToRemove.push(source);
-                            videoComposer.removeSource(source, true);
-                        }
-                    }
-
-                    let i = scene.additionalSources.length;
-                    while (i--) {
-                        log('removeChildSources while', parentSources)
-                        log('removeChildSources while baseSource', scene.additionalSources[i].baseSource)
-
-                        if (scene.additionalSources[i].baseSource == parentSource) {
-                            nextToRemove.push(scene.additionalSources[i]);
-                            videoComposer.removeAdditionalSource(scene.additionalSources[i], true);
-                        }
-                    }
-                    
-                }
-                if(nextToRemove.length != 0) {
-                    removeChildSources(nextToRemove);
-                }
-            }
-            removeChildSources([removedSource])
-        });
     }
 
     function createScene(name) {
@@ -259,16 +215,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             if(_scenes[s] == sceneInstance) sceneExists = true;
         }
         if(sceneExists) {
-            //currently only one webrtc group is possible in the scene, so we need to break loop
-            for(let i in _activeScene.sources) {
-                if(_activeScene.sources[i].sourceType == 'group' && _activeScene.sources[i].groupType == 'webrtc') {
-                    if(_activeScene.sources[i].checkLoudestInterval) {
-                        _activeScene.sources[i].checkLoudestInterval.stop();
-                        break;
-                    }
-                }
-            }
-
             let prevSelectedScene = _activeScene;
 
             // Groups of inactive scenes are not updated on participant changes (updateActiveWebRTCLayouts
@@ -323,14 +269,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             
             _activeScene = sceneInstance;
 
-            for(let i in _activeScene.sources) {
-                if(_activeScene.sources[i].sourceType == 'group' && _activeScene.sources[i].groupType == 'webrtc') {
-                    if(_activeScene.sources[i].checkLoudestInterval) {
-                        _activeScene.sources[i].checkLoudestInterval.start();
-                        break;
-                    }
-                }
-            }
             // media/audio of global sources: pause what the new scene doesn't have, play what it has
             // (a source on both scenes keeps playing)
             syncScenePlayback();
@@ -410,76 +348,15 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         
 
-        _eventDispatcher.on('sourceRemoved', function (removedSource) {
-            log('sourceRemoved', removedSource)
-            function removeChildSources(parentSources) {
-                log('removeChildSources', parentSources)
-
-                var nextToRemove = [];
-                for(let c in parentSources) {
-                    let parentSource = parentSources[c];
-                    for (let s in _scenes) {
-                        let scene = _scenes[s];
-                        for (let i = scene.sources.length - 1; i >= 0; i--) {
-                            let source = scene.sources[i];
-                            if (source.baseSource == parentSource) {
-                                nextToRemove.push(source);
-                                removeSource(source, true);
-                            }
-                        }
-                    }
-                    //var nextToRemove = [];
-                    for (let s in _scenes) {
-                        let scene = _scenes[s];
-                        let i = scene.additionalSources.length;
-                        while (i--) {
-                            log('removeChildSources while', parentSources)
-                            log('removeChildSources while baseSource', scene.additionalSources[i].baseSource)
-
-                            if (scene.additionalSources[i].baseSource == parentSource) {
-                                nextToRemove.push(scene.additionalSources[i]);
-                                removeAdditionalSource(scene.additionalSources[i], true);
-                            }
-                        }
-                    }
-                }
-                if(nextToRemove.length != 0) {
-                    removeChildSources(nextToRemove);
-                }
-            }
-            removeChildSources([removedSource])
-        });
-
-        function getWebrtcGroupIndex(webrtcGroup) {
-            for (let j in _activeScene.sources) {
-                if (_activeScene.sources[j] == webrtcGroup) {
-
-                    var childItems = 0;
-                    for(let i in _activeScene.sources) {
-                        if(_activeScene.sources[i].parentGroup == webrtcGroup) {
-                            childItems++;
-                        }
-                    }
-
-                    return {index:parseInt(j), childItemsNum: childItems };
-                }
-            }
-            return {index:0, childItemsNum: 0 };
-        }
-
+        // webrtc group SceneItems (GroupSceneItem: currentLayout, layoutManager...) of the active scene
         function getWebrtcGroups() {
-            return _activeScene.sources.filter(function (source) {
-                return source.sourceType == 'group' && source.groupType == 'webrtc';
+            return _activeScene.sceneItems.filter(function (item) {
+                return item.source && item.source.sourceType == 'group' && item.source.groupType == 'webrtc';
             });
         }
 
         function addSource(newSource, successCallback, failureCallback) {
-            var scene = scene || _activeScene;
-
-            if( newSource instanceof RectObjectSource || newSource instanceof StrokeRectObjectSource || newSource instanceof TextObjectSource) {
-                addAdditionalSource(newSource);
-                return;
-            }
+            var scene = _activeScene; // only backgrounds are still per scene (added to the active one)
 
             function calculateAspectRatioFit(srcWidth, srcHeight, maxWidth, maxHeight) {
                 var ratio = Math.min(maxWidth / srcWidth, maxHeight / srcHeight);
@@ -492,36 +369,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 webrtcGroup.name = newSource.title || 'Participants';
                 webrtcGroup.groupType = 'webrtc';
                 updateWebRTCSourcesList(webrtcGroup);
-                /* webrtcGroup.checkLoudestInterval = addMonitoringVolume(webrtcGroup);
-                if(_activeScene == scene) {
-                    webrtcGroup.checkLoudestInterval.start();
-                } */
-               
                 _sources.set(webrtcGroup.id, webrtcGroup);
                 return webrtcGroup;
-            } else if(newSource.sourceType == 'webrtc') {
-                //seems this code is redundant now as visual webrtc sources are added in updateWebRTCLayout
-                log('addSource webrtc')
-                let webrtcGroup = getWebrtcGroupIndex(newSource.parentGroup);
-                let insertAfterIndex = webrtcGroup.index + 1 + webrtcGroup.childItemsNum;
-               
-                log('addSource add at the end ' + insertAfterIndex, scene.sources.length)
-
-                newSource.audioSource = audioComposer.addSource({
-                    sourceType: 'webrtcaudio',
-                    participant: newSource.participant
-                }, scene);
-
-                for (let i = scene.removedWebrtcSources.length - 1; i >= 0; i--) {
-                    let source = scene.removedWebrtcSources[i];
-                    if (source.track == newSource.track) {
-                        newSource.isNewSourceOnCanvas = false;
-                    }
-                }
-                _sources.set(webrtcGroup.id, webrtcGroup);
-                scene.eventDispatcher.dispatch('sourceAdded', newSource);
-                return;
-
             } else if(newSource.sourceType == 'image') {
                 // global source: placed on scenes by addSceneItem (one SceneItem per scene)
                 log('addSource image')
@@ -647,178 +496,9 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 return videoSource;
             } else if(newSource.sourceType == 'reactions') {
                 return getReactionsSource(); // one source for all scenes
-            } else {
-                scene.sources.unshift(newSource);
-                //scene.eventDispatcher.dispatch('sourceAdded', newSource);
-
             }
-        }
-
-        function addAdditionalSource(newSource, backward) {
-            if(backward){
-                _activeScene.additionalSources.push(newSource);
-            } else {
-                _activeScene.additionalSources.unshift(newSource);
-            }
-            _activeScene.eventDispatcher.dispatch('sourceAdded', newSource);
-        }
-
-        function removeSource(source, doNotFireEvent) {
-            log('removeSource: start', source)
-            if( source instanceof RectObjectSource || source instanceof TextObjectSource) {
-                removeAdditionalSource(source, doNotFireEvent);
-                return;
-            }
-
-            if(source.sourceType == 'webrtc' || (source.sourceType == 'group' && source.groupType == 'webrtc')) {
-                log('removeSource before',  _activeScene.sources.length)
-
-                for (let j in _activeScene.sources) {
-                    if (_activeScene.sources[j] == source) {
-                        _activeScene.sources.splice(j, 1)
-                        _activeScene.removedWebrtcSources.push(source);
-                        break;
-                    }
-                }
-                log('removeSource after',  _activeScene.sources.length)
-
-                if(source.videoInstance != null) source.videoInstance.pause();
-                audioComposer.muteSourceLocally(source);
-                if(!doNotFireEvent) _activeScene.eventDispatcher.dispatch('sourceRemoved', source);
-                return;
-            }
-
-            for (let j in _activeScene.sources) {
-                if (_activeScene.sources[j] == source) {
-                    _activeScene.sources.splice(j, 1)
-                    break;
-                }
-            }
-            if(source.videoInstance != null) source.videoInstance.pause();
-            audioComposer.muteSourceLocally(source);
-            if(!doNotFireEvent) _activeScene.eventDispatcher.dispatch('sourceRemoved', source);
-        }
-
-        function removeAdditionalSource(source, doNotFireEvent) {
-            for (let j in _activeScene.additionalSources) {
-                if (_activeScene.additionalSources[j] == source) {
-                    _activeScene.additionalSources.splice(j, 1)
-                    break;
-                }
-            }
-            if(!doNotFireEvent) _activeScene.eventDispatcher.dispatch('sourceRemoved', source);
-        }
-
-        function showSource(source, excludeFromLayout) {
-            log('showSource', source);
-            if(source.sourceType == 'group') {
-                for(let i in _activeScene.sources) {
-                    if(_activeScene.sources[i].parentGroup == source) {
-                        _activeScene.sources[i].active = true;
-                        if(_activeScene.sources[i].sourceType == 'webrtc') {
-
-                        }
-                    }
-                }
-            }
-
-            source.active = true;
-
-            if(source.sourceType == 'webrtc' || source.groupType == 'webrtc') {
-                updateActiveWebRTCLayouts();
-            }
-
-            function showChildAdditionalSources(parentSources) {
-                var nextToShow = [];
-                for(let c in parentSources) {
-                    let parentSource = parentSources[c];
-                    for (let s in _scenes) {
-                        let scene = _scenes[s];
-                        for (let i = scene.sources.length - 1; i >= 0; i--) {
-                            let source = scene.sources[i];
-                            if (source.baseSource == parentSource) {
-                                nextToShow.push(source);
-                                source.active = true;
-                            }
-                        }
-                    }
-
-                    for (let s in _scenes) {
-                        let scene = _scenes[s];
-                        let i = scene.additionalSources.length;
-                        while (i--) {
-                            log('removeChildSources while', parentSources)
-                            log('removeChildSources while baseSource', scene.additionalSources[i].baseSource)
-
-                            if (scene.additionalSources[i].baseSource == parentSource) {
-                                nextToShow.push(scene.additionalSources[i]);
-                                scene.additionalSources[i].active = true;
-                            }
-                        }
-                    }
-                }
-                if(nextToShow.length != 0) {
-                    showChildAdditionalSources(nextToShow);
-                }
-            }
-            showChildAdditionalSources([source])
-
-
-            _activeScene.eventDispatcher.dispatch('sourceShowed', source);
-        }
-
-        function hideSource(source) {
-            log('hideSource', source);
-            if(source.sourceType == 'group') {
-                for(let i in _activeScene.sources) {
-                    if(_activeScene.sources[i].parentGroup == source) {
-                        _activeScene.sources[i].active = false;
-                    }
-                }
-            }
-
-            source.active = false;
-
-            if(source.sourceType == 'webrtc' || source.groupType == 'webrtc') {
-                updateActiveWebRTCLayouts();
-            }
-
-            function hideChildAdditionalSources(parentSources) {
-                log('removeChildSources', parentSources)
-
-                var nextToHide = [];
-                for(let c in parentSources) {
-                    let parentSource = parentSources[c];
-                    for (let s in _scenes) {
-                        let scene = _scenes[s];
-                        for (let i = scene.sources.length - 1; i >= 0; i--) {
-                            let source = scene.sources[i];
-                            if (source.baseSource == parentSource) {
-                                nextToHide.push(source);
-                                source.active = false;
-                            }
-                        }
-                    }
-
-                    for (let s in _scenes) {
-                        let scene = _scenes[s];
-                        let i = scene.additionalSources.length;
-                        while (i--) {
-                            log('removeChildSources while', parentSources)
-                            log('removeChildSources while baseSource', scene.additionalSources[i].baseSource)
-
-                            if (scene.additionalSources[i].baseSource == parentSource) {
-                                nextToHide.push(scene.additionalSources[i]);
-                                scene.additionalSources[i].active = false;
-                            }
-                        }
-                    }
-                }
-                if(nextToHide.length != 0) {
-                    hideChildAdditionalSources(nextToHide);
-                }
-            }
-            hideChildAdditionalSources([source])
+            log('addSource: unknown sourceType', newSource.sourceType);
+            return null;
         }
 
         function updateActiveWebRTCLayouts(layoutName) {
@@ -939,6 +619,12 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             audioStreamSource.mediaStream = screenTracks[0] ? screenTracks[0].stream : null;
             audioStreamSource.htmlVideoEl = screenTracks[0] ? screenTracks[0].trackEl : null;
             audioStreamSource.active = true;
+
+
+            newSource.audioSource = audioComposer.addSource({
+                    sourceType: 'webrtcaudio',
+                    participant: newSource.participant
+                }, scene);
 
             newUser.tracksStale = false;
             return newUser;
@@ -1864,93 +1550,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         }
 
-        function getLoudestSource(webrtcGroup) {
-            for(let i in webrtcGroup.sources) {
-                if(webrtcGroup.sources[i].loudest == true) {
-                    return webrtcGroup.sources[i]
-                }
-            }
-            return webrtcGroup.sources[0]
-        }
-
-        function addMonitoringVolume(webrtcGroup) {
-            var volumeCheckInterval;
-            function startInterval() {
-                volumeCheckInterval = Q.Media.setWorkerInterval(function () {
-                    let currentLoudestSource = {
-                        auidoLevel: 0,
-                        source: null
-                    };
-
-                    for(let i in webrtcGroup.sources) {
-                        //if it's floatingScreenSharing layout, then skip sources of the person who shares screen
-                        if(webrtcGroup.currentLayout == 'floatingScreenSharing' && webrtcGroup.activePresenterSources.indexOf(webrtcGroup.sources[i]) != -1) {
-                            continue;
-                        }
-                        if(!webrtcGroup.sources[i].active || webrtcGroup.sources[i].screenSharing) {
-                            continue;
-                        }
-                        let participant = webrtcGroup.sources[i].participant;
-                        if(!participant.voiceMeterTools || !participant.voiceMeterTools.simple || !participant.voiceMeterTools.simple.analyser) {
-                            continue;
-                        }
-                        let auidoLevel;
-                        if (participant.localMediaControlsState.mic == false) {
-                            auidoLevel = 0;
-                        } else {
-                            let analyser = participant.voiceMeterTools.simple.analyser;
-                            let bufferLength = analyser.frequencyBinCount;
-                            let dataArray = new Uint8Array(bufferLength);
-                            analyser.getByteFrequencyData(dataArray);
-                            let average = getAverage(dataArray);
-                            auidoLevel = average;
-                        }
-
-                        if(currentLoudestSource.source === null) {
-                            currentLoudestSource.source = webrtcGroup.sources[i];
-                            currentLoudestSource.auidoLevel = auidoLevel;
-                            currentLoudestSource.source.auidoLevel = auidoLevel;
-
-                            continue;
-                        }
-
-                        if (auidoLevel >= currentLoudestSource.auidoLevel) {
-                            currentLoudestSource.source = webrtcGroup.sources[i];
-                            currentLoudestSource.auidoLevel = auidoLevel;
-                        }
-                    }
-                    if(currentLoudestSource.source) {
-                        for(let a in webrtcGroup.sources) {
-                            if(webrtcGroup.sources[a] == currentLoudestSource.source) {
-                                webrtcGroup.sources[a].loudest = true;
-                                continue;
-                            }
-                            webrtcGroup.sources[a].loudest = false;
-                        }
-                        if((webrtcGroup.currentLayout == 'loudestFullScreen' || webrtcGroup.currentLayout == 'floatingScreenSharing') && webrtcGroup.loudestSource != currentLoudestSource.source && webrtcGroup.loudestMode == true) {
-                            updateWebRTCLayout(webrtcGroup);
-                            webrtcGroup.loudestSource = currentLoudestSource.source;
-                        }
-                    }
-                
-                }, 41);
-            }
-
-            return {
-                start: function () {
-                    if(!volumeCheckInterval) {
-                        startInterval();
-                    }
-                },
-                stop: function () {
-                    if(volumeCheckInterval) {
-                        Q.Media.clearWorkerInterval(volumeCheckInterval);
-                        volumeCheckInterval = null;
-                    }
-                }
-            }
-        }
-
         function findClosestRectIndex(rect, rects, skipRects) {
             if(!skipRects) skipRects = [];
             //log('findClosestRectIndex', rect);
@@ -2017,43 +1616,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             }
             var moveInterval = Q.Media.runWithSpecificFrameRate(cb, _fps);
             //var moveInterval = Q.Media.setWorkerInterval(callback, 1000 / _fps);
-        }
-
-        function getEase(currentProgress, start, distance, steps) {
-            currentProgress /= steps/2;
-            if (currentProgress < 1) return distance/2 * Math.pow( 2, 10 * (currentProgress - 1) ) + start;
-            currentProgress--;
-            return distance/2 * ( -Math.pow( 2, -10 * currentProgress) + 2 ) + start;
-        };
-
-        function getX(params) {
-            let distance = params.xTo - params.xFrom;
-            let steps = params.frames;
-            let currentProgress = params.frame;
-            return getEase(currentProgress, params.xFrom, distance, steps, 3);
-        }
-
-        function getY(params) {
-            let distance = params.yTo - params.yFrom;
-
-            let steps = params.frames;
-            let currentProgress = params.frame;
-            return getEase(currentProgress, params.yFrom, distance, steps, 3);
-        }
-
-        function getWidth(params) {
-            let distance = params.widthTo - params.widthFrom;
-            //log('width', params.widthTo)
-            let steps = params.frames;
-            let currentProgress = params.frame;
-            return getEase(currentProgress, params.widthFrom, distance, steps, 3);
-        }
-
-        function getHeight(params) {
-            let distance = params.heightTo - params.heightFrom;
-            let steps = params.frames;
-            let currentProgress = params.frame;
-            return getEase(currentProgress, params.heightFrom, distance, steps, 3);
         }
 
         var _fpsData = 0;
@@ -2150,75 +1712,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 }
 
                 _inputCtx.restore();
-            }
-
-            for(let i = _activeScene.additionalSources.length - 1; i >= 0; i--) {
-                if(_activeScene.additionalSources[i] == null || _activeScene.additionalSources[i].active == false ||_activeScene.additionalSources[i].sourceType == 'group') continue;
-
-                let streamData = _activeScene.additionalSources[i];
-
-                if(streamData.sourceType == 'webrtcrect') {
-
-                    _inputCtx.save();
-                    _inputCtx.beginPath();
-                    _inputCtx.rect(streamData.baseSource.rect.x, streamData.baseSource.rect.y, streamData.baseSource.rect.width, streamData.baseSource.rect.height);
-                    _inputCtx.clip();
-
-                    _inputCtx.fillStyle = streamData.fill;
-                    _inputCtx.fillRect( getX(streamData),  getY(streamData),getWidth(streamData), getHeight(streamData));
-                    if (streamData.frame < streamData.frames) {
-                        streamData.frame = streamData.frame + 1;
-                    } else if (streamData.frame == streamData.frames){
-                        streamData.eventDispatcher.dispatch('animationEnded');
-                        streamData.frame = streamData.frame + 1;
-                    }
-
-                    _inputCtx.restore();
-
-
-                } else if(streamData.sourceType == 'strokerect') {
-
-                    _inputCtx.save();
-                    _inputCtx.beginPath();
-                    _inputCtx.rect(streamData.baseSource.rect.x, streamData.baseSource.rect.y, streamData.baseSource.rect.width, streamData.baseSource.rect.height);
-                    _inputCtx.clip();
-
-                    _inputCtx.lineWidth = streamData.lineWidth;
-                    _inputCtx.strokeStyle = streamData.strokeStyle;
-                    _inputCtx.strokeRect( getX(streamData), getY(streamData), getWidth(streamData), getHeight(streamData));
-                    if (streamData.frame < streamData.frames) {
-                        streamData.frame = streamData.frame + 1;
-                    } else if (streamData.frame == streamData.frames){
-                        streamData.eventDispatcher.dispatch('animationEnded');
-                        streamData.frame = streamData.frame + 1;
-                    }
-
-                    _inputCtx.restore();
-
-
-                } else if(streamData.sourceType == 'webrtctext') {
-                    _inputCtx.save();
-                    _inputCtx.beginPath();
-                    _inputCtx.rect(streamData.baseSource.baseSource.rect.x, streamData.baseSource.baseSource.rect.y, streamData.baseSource.baseSource.rect.width, streamData.baseSource.baseSource.rect.height);
-                    _inputCtx.clip();
-
-                    _inputCtx.font = streamData.font;
-                    _inputCtx.shadowBlur = 5;
-                    _inputCtx.shadowOffsetX = 2;
-                    _inputCtx.shadowOffsetY = 3;
-                    _inputCtx.shadowColor = "black";
-                    _inputCtx.fillStyle = streamData.fillStyle;
-                    _inputCtx.fillText(streamData.text, getX(streamData),  getY(streamData));
-
-                    if (streamData.frame < streamData.frames) {
-                        streamData.frame = streamData.frame + 1;
-                    } else if (streamData.frame == streamData.frames){
-                        streamData.eventDispatcher.dispatch('animationEnded');
-                        streamData.frame = streamData.frame + 1;
-                    }
-
-                    _inputCtx.restore();
-                }
             }
 
             // overlay layer (watermarks, reactions): over everything, index 0 on top
@@ -3105,18 +2598,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 _canvasRenderInterval = null;
             }
 
-            for(let s in _scenes) {
-                let scene = _scenes[s];
-                for(let i in scene.sources) {
-                    if(scene.sources[i].sourceType == 'group' && scene.sources[i].groupType == 'webrtc') {
-                        let webrtcGroup = scene.sources[i];
-                        if(webrtcGroup.checkLoudestInterval) {
-                            webrtcGroup.checkLoudestInterval.stop();
-                        }
-                    }
-                }
-            }
-
             _eventDispatcher.dispatch('drawingStop');
         }
 
@@ -3138,7 +2619,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
 
         return {
             getRenderStats: getRenderStats,
-            getWebrtcGroupIndex: getWebrtcGroupIndex,
             getWebrtcGroups: getWebrtcGroups,
             updateActiveWebRTCLayouts: updateActiveWebRTCLayouts,
             updateWebRTCLayout: updateWebRTCLayout,
@@ -3148,10 +2628,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             stop: stop,
             isActive: isActive,
             addSource: addSource,
-            removeSource: removeSource,
-            removeAdditionalSource: removeAdditionalSource,
-            showSource: showSource,
-            hideSource: hideSource,
             setWebrtcLayoutRect: setWebrtcLayoutRect,
             getWebrtcLayoutRect: getWebrtcLayoutRect,
             getCanvasSize: getCanvasSize,
@@ -3360,11 +2836,8 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
             return audioSource;
         }
 
-        function addSource(newSource, scene) {
+        function addSource(newSource) {
             log('addSource audio', newSource, newSource.participant, getOptions().liveStreaming)
-            console.log('addSource audio')
-            console.trace();
-            var scene = scene || _activeScene;
 
             if (audioContext == null) {
                 audioComposer.mix();
@@ -3437,7 +2910,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                         } 
                     }
                 }
-                scene.webrtcAudioSources.splice(0, 0, newAudio)
                 return newAudio;
             }  else if(newSource.sourceType == 'audioInput') {
                 // global source: placed on scenes by addSceneItem; routed to the stream only while
@@ -3842,11 +3314,6 @@ Q.Media.WebRTC.livestreaming.CanvasComposer = function (tool) {
                 _globalMicSource = null;
             }
             
-            for (let s in _activeScene.audioSources) {
-                if(_activeScene.audioSources[s].mediaStreamTrack) {
-                    _activeScene.audioSources[s].mediaStreamTrack.stop();
-                }
-            }
             if(_dest != null) _dest.disconnect();
             _dest = null;
         }
@@ -4667,43 +4134,12 @@ function GroupSource(tool) {
     this.webrtcUsers = new Map();                   // WebRTCUser.id → WebRTCUser, participants currently in the room
     this.webrtcUsersByParticipant = new WeakMap();  // participant object → WebRTCUser (the object outlives sid changes)
     this.departedWebrtcUsers = new Map();           // WebRTCUser.id → { webrtcUser, leftAt }: left/offline, may return
-    this.sources = [];
-    this.removedWebrtcSources = [];
-    this.layoutUpdateQueue = [];
-    this.activePresenterSources = [];
     
     this.linkedSceneItems = new Set();
     this.linkSceneItem = function (sceneItem) {
         if(this.linkedSceneItems.has(sceneItem)) return;
         this.linkedSceneItems.add(sceneItem)
     }
-    this.addChildSource = function (sourceInstance) {
-
-        for (let i = groupInstance.removedWebrtcSources.length - 1; i >= 0; i--) {
-            let source = groupInstance.removedWebrtcSources[i];
-            if (source.track == sourceInstance.track) {
-                sourceInstance.isNewSourceOnCanvas = false;
-            }
-        }
-        if (groupInstance.groupType == 'webrtc') {
-            groupInstance.sources.push(sourceInstance);
-        } else {
-            groupInstance.sources.splice(0, 0, sourceInstance)
-        }
-        _activeScene.eventDispatcher.dispatch('sourceAdded', sourceInstance);
-    };
-    this.getChildSources = function (type, active) {
-        if (groupInstance.groupType == 'webrtc') {
-            if (active == null) {
-                return [...groupInstance.sources];
-
-            }
-            return groupInstance.sources.filter(function (source) {
-                return source.sourceType == type && source.active === true;
-            });
-        }
-    }
-
     this.eventDispatcher = new EventSystem();
 
     /*
@@ -5392,65 +4828,6 @@ function ReactionsSource(tool) {
 }
 ReactionsSource.prototype = new Source();
 
-function RectObjectSource(rect) {
-    this.sourceType = 'webrtcrect';
-    this.widthFrom = rect.widthFrom;
-    this.widthTo = rect.widthTo;
-    this.heightFrom = rect.heightFrom;
-    this.heightTo = rect.heightTo;
-    this.frame = rect.frame;
-    this.frames = rect.frames;
-    this.xFrom = rect.xFrom;
-    this.xTo = rect.xTo;
-    this.yFrom = rect.yFrom;
-    this.yTo = rect.yTo;
-    this.fill = rect.fill;
-    this.baseSource = rect.baseSource;
-    this.eventDispatcher = new EventSystem();
-
-}
-RectObjectSource.prototype = new Source();
-
-function StrokeRectObjectSource(rect) {
-    this.sourceType = 'strokerect';
-    this.widthFrom = rect.widthFrom;
-    this.widthTo = rect.widthTo;
-    this.heightFrom = rect.heightFrom;
-    this.heightTo = rect.heightTo;
-    this.frame = rect.frame;
-    this.frames = rect.frames;
-    this.xFrom = rect.xFrom;
-    this.xTo = rect.xTo;
-    this.yFrom = rect.yFrom;
-    this.yTo = rect.yTo;
-    this.strokeStyle = rect.strokeStyle;
-    this.lineWidth = rect.lineWidth;
-    this.baseSource = rect.baseSource;
-    this.eventDispatcher = new EventSystem();
-
-}
-StrokeRectObjectSource.prototype = new Source();
-
-function TextObjectSource(text) {
-    this.sourceType = 'webrtctext';
-    this.text = text.text;
-    this.font = text.font;
-    this.fillStyle = text.fillStyle;
-    this.textHeight = text.textHeight;
-    this.latestSize = text.latestSize;
-    this.frame = text.frame;
-    this.frames = text.frames;
-    this.xFrom = text.xFrom;
-    this.xTo = text.xTo;
-    this.yFrom = text.yFrom;
-    this.yTo = text.yTo;
-    this.fill = text.fill;
-    this.baseSource = text.baseSource;
-    this.eventDispatcher = new EventSystem();
-
-}
-TextObjectSource.prototype = new Source();
-
 function WebRTCStreamSource(webrtcUser) {
     let thisInstance = this;
     let participant = webrtcUser.participant;
@@ -5466,7 +4843,6 @@ function WebRTCStreamSource(webrtcUser) {
     this.screenSharing = false;
     this.sourceType = 'webrtc';
     this.caption = participant.greeting ? participant.greeting : '';
-    this.isNewSourceOnCanvas = true;
     this.eventDispatcher = new EventSystem();
     // how this source's video is drawn in every scene (overlay settings are on the WebRTCUser).
     // flip is meaningful for the camera only; updateWebRTCSourcesList turns it off for the screen source.
