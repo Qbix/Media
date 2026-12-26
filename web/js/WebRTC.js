@@ -910,6 +910,11 @@
 
             _layoutEvents.on('layoutRendered', function (e) {
                 //console.log('layoutRendered event', e.viewMode)
+                //screens that were hidden (e.g. screensharing screen in audio layout) are appended to the page again by layout tool,
+                //but their video elements were paused when they were removed from the document
+                for (let i in roomScreens) {
+                    if (roomScreens[i].videoTrack && roomScreens[i].isActive) roomScreens[i].videoTrack.play();
+                }
                 if(e.viewMode == 'audio') {
                     lockScreenResizingAndDragging();
                 } else if(e.viewMode == 'minimized') {
@@ -1784,6 +1789,27 @@
                 }
             }
 
+            /**
+             * Whether "screen-start" loader of screensharing screen should stay: it's shown and shared video doesn't play yet.
+             * If so, screen is updated again when video starts playing.
+             * @method keepScreenStartLoader
+             * @param {Object} [screen]
+             * @return {Boolean}
+             */
+            function keepScreenStartLoader(screen) {
+                if (!screen.screenEl.querySelector('.webrtc-loader-screen-start')) return false;
+                var trackEl = screen.videoTrack ? screen.videoTrack.trackEl : null;
+                if (trackEl && !trackEl.paused && trackEl.readyState >= 2) return false;
+                if (trackEl && !trackEl.dataset.screenStartListener) {
+                    trackEl.dataset.screenStartListener = '1';
+                    trackEl.addEventListener('playing', function () {
+                        delete trackEl.dataset.screenStartListener;
+                        if (screen.participant) updateScreenAccordingToContent(screen.participant);
+                    }, { once: true });
+                }
+                return true;
+            }
+
             function updateScreenAccordingToContent(participant) {
                 console.log('updateScreenAccordingToContent START', participant)
                 //console.trace()
@@ -1847,8 +1873,10 @@
                             }
 
                         } else {
-                            if (participant.localMediaControlsState.screen) {
-                                if (screen.videoTrack && screen.videoTrack.active === false) {
+                            if (participant.localMediaControlsState.screen || participant.localMediaControlsState.pendingScreensharing) {
+                                if (keepScreenStartLoader(screen)) {
+                                    //sharing is starting: "screen-start" loader (shown in onScreensharingStarting) stays until shared video plays
+                                } else if (screen.videoTrack && screen.videoTrack.active === false) {
                                     screensRendering.toggleLoader('muted', screen);
                                 } else {
                                     screensRendering.toggleLoader(null, screen);
@@ -1872,6 +1900,8 @@
                         }
 
                         if (screen.videoTrack && screen.videoTrack.trackEl) fitScreenToVideo(screen.videoTrack.trackEl, screen);
+                        //moving video element between containers or out of the document pauses it (play() does nothing if it isn't paused or isn't in document)
+                        if (screen.videoTrack && screen.isRendered()) screen.videoTrack.play();
                     }
                     //updateLayout();
                     if(_controlsTool && _controlsTool.participantsListTool) _controlsTool.participantsListTool.updateItem(participant);
@@ -6686,7 +6716,8 @@
                 screensRendering.onScreensharingFailed(e);
             });
             webrtcSignalingLib.event.on('screensharingStopped', function (e) {
-                //screensharingStopped is local only event that is fired when localParticipant stops sharing screen
+                //fired when local participant stops sharing screen, and by app.js updateOnlineStatus when remote participant's
+                //screen state changes (both on start and stop of screensharing)
                 log('screen sharing stopped')
                 /*let usersScreens = webrtcSignalingLib.localParticipant().screens;
                  for(let s in usersScreens) {

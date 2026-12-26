@@ -2365,7 +2365,7 @@ Q.Media.WebRTCRoomClient = function app(options){
                         var audioToAttach = new Track(audioTrack, localParticipant);
                         audioToAttach.stream = stream;
                         audioToAttach.screensharing = true;
-                        audioToAttach.purpose = transceiverTypes.SCREEN_VIDEO;
+                        audioToAttach.purpose = transceiverTypes.SCREEN_AUDIO;
         
                         app.mediaManager.attachTrack(audioToAttach, localParticipant);
     
