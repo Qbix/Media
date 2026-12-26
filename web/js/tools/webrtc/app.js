@@ -2369,8 +2369,9 @@ Q.Media.WebRTCRoomClient = function app(options){
         
                         app.mediaManager.attachTrack(audioToAttach, localParticipant);
     
-                        app.localMediaControls.enableAudioTracks({ tracks: [audioToAttach], triggeredByUserAction: true });
-    
+                        //not enableAudioTracks: that one is for the mic (it sets mic state and sends "micEnabled")
+                        app.localMediaControls.enableScreenAudioTracks([audioToAttach]);
+
                     }
                     if(successCallback != null) successCallback();
                     videoTrack.addEventListener('ended', function () {
@@ -3883,10 +3884,16 @@ Q.Media.WebRTCRoomClient = function app(options){
             //if we publish audio track in result of user action, skip checking if localMediaControlsState.mic is true as the action itself is supposed to set localMediaControlsState.mic ti ture
             //when this function was called not on user action, (e. g. when remote user joined the room), then we should prevent adding audio to peer connection if local user has mic turned off 
             if ('ontrack' in RTCPeerConnection) {
+                //one track per transceiver (mic audio, screen audio). A late joiner must get both, so don't stop after the first one
+                let publishedPurposes = {};
                 for (let t in localTracks) {
                     if (localTracks[t].kind !== 'audio') continue;
-                    console.log('localParticipant.localMediaControlsState[purposeToLocalState[options.purpose]])', localParticipant.localMediaControlsState[purposeToLocalState[localTracks[t].purpose]]);
-                    if (!options.triggeredByUserAction && !localParticipant.localMediaControlsState[purposeToLocalState[localTracks[t].purpose]]) continue;
+                    let purpose = localTracks[t].purpose;
+                    if (!purpose) {
+                        purpose = localTracks[t].screensharing ? transceiverTypes.SCREEN_AUDIO : transceiverTypes.MIC_AUDIO;
+                    }
+                    if (publishedPurposes[purpose]) continue;
+                    if (!options.triggeredByUserAction && !localParticipant.localMediaControlsState[purposeToLocalState[purpose]]) continue;
 
                     log('publishLocalAudio: add audioTrack');
                     let cancel = false;
@@ -3898,22 +3905,26 @@ Q.Media.WebRTCRoomClient = function app(options){
                             break;
                         }
                     }
-                    if (cancel) continue;
-                    let purpose = options.purpose;
-                    if (!purpose) {
-                        purpose = localTracks[t].screensharing ? transceiverTypes.SCREEN_AUDIO : transceiverTypes.MIC_AUDIO;
+                    if (cancel) {
+                        publishedPurposes[purpose] = true;
+                        continue;
                     }
-                    let transceiverToAttach = getTransceiverByPurpose(participant, localTracks[t].purpose);
+                    if (localTracks[t].mediaStreamTrack.readyState == 'ended') continue;
+                    let transceiverToAttach = getTransceiverByPurpose(participant, purpose);
                     /*let transceiverToAttach = getAvailableTransceiver(participant, localTracks[t].purpose);
                      if (!transceiverToAttach) {
                         transceiverToAttach = createNewTransceiver(participant, 'audio', localTracks[t].purpose);
                     } */
+                    if (!transceiverToAttach) {
+                        console.warn('publishLocalAudio: no transceiver for ' + purpose);
+                        continue;
+                    }
                     transceiverToAttach.direction = 'sendrecv';
                     if (_isiOS && typeof cordova == 'undefined') localTracks[t].mediaStreamTrack.enabled = true;
-                    transceiverToAttach.sender.replaceTrack(localTracks[t].mediaStreamTrack);
-                    //there should be only one audio track
-                    break;
-
+                    transceiverToAttach.sender.replaceTrack(localTracks[t].mediaStreamTrack).catch(function (e) {
+                        console.error('publishLocalAudio: replaceTrack failed', e);
+                    });
+                    publishedPurposes[purpose] = true;
                 }
             } else {
                 if (localParticipant.audioStream != null) {
@@ -4029,7 +4040,7 @@ Q.Media.WebRTCRoomClient = function app(options){
             for (let p in roomParticipants) {
                 if (roomParticipants[p].RTCPeerConnection && 'ontrack' in roomParticipants[p].RTCPeerConnection) {
                     if (!roomParticipants[p].isLocal && roomParticipants[p].RTCPeerConnection != null && roomParticipants[p].RTCPeerConnection.connectionState != 'closed') {
-                        funcToCall(roomParticipants[p], { tracks: tracksToAdd, porpose: options.purpose, triggeredByUserAction: options.triggeredByUserAction });
+                        funcToCall(roomParticipants[p], { tracks: tracksToAdd, purpose: options.purpose, triggeredByUserAction: options.triggeredByUserAction });
                     }
                 }
             }
@@ -5802,6 +5813,17 @@ Q.Media.WebRTCRoomClient = function app(options){
             app.signalingDispatcher.sendOnlineStatus();
         }
 
+        /*Adds audio of shared screen/tab to each peer connection (SCREEN_AUDIO transceiver). Unlike enableAudioTracks, doesn't touch mic state */
+        function enableScreenAudioTracks(audioTracks) {
+            log('enableScreenAudioTracks');
+            if(!audioTracks) {
+                audioTracks = localParticipant.audioTracks({ screensharing: true });
+            }
+            if(audioTracks.length == 0) return;
+
+            app.signalingDispatcher.addTracksToPeerConnections(audioTracks, { type: 'audio', purpose: transceiverTypes.SCREEN_AUDIO, triggeredByUserAction: true });
+        }
+
         function enableVideoTracks(options = {}) {
             log('enableVideoTracks');
 
@@ -5944,7 +5966,8 @@ Q.Media.WebRTCRoomClient = function app(options){
             log('disableAudioTracks START')
             if(micIsDisabled) return;
 
-            let audioTracks = localParticipant.audioTracks();
+            //only mic tracks: audio of shared screen is stopped by stopShareScreen
+            let audioTracks = localParticipant.audioTracks({ screensharing: false });
 
             app.signalingDispatcher.removeAudioFromPeerConnections(audioTracks);
 
@@ -6020,6 +6043,7 @@ Q.Media.WebRTCRoomClient = function app(options){
             disableVideo: disableVideoTracks,
             replaceTrack: replaceTrack,
             enableAudioTracks: enableAudioTracks,
+            enableScreenAudioTracks: enableScreenAudioTracks,
             disableAudio: disableAudioTracks,
             removeTracksFromPeerConnections: removeTracksFromPeerConnections,
             muteAllAudio: muteAllAudio,
