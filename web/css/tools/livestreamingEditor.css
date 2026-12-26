@@ -2465,6 +2465,14 @@
     align-items: center;
     color: #8a0000
 }
+/* notice line of a dialog without preview (audio input) */
+.live-editor-add-media-input .live-editor-dialog-add-source-notice {
+    padding: 5px 0;
+    color: #ff6b6b;
+}
+.live-editor-add-media-input .live-editor-dialog-add-source-notice:empty {
+    display: none;
+}
 .live-editor-add-media-input .live-editor-dialog-camera-preview, .live-editor-dialog-video-preview {
     background: #4b4b4b;
     position: relative;

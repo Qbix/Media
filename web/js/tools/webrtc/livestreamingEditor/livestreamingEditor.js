@@ -149,6 +149,9 @@
                         '{{Media}}/js/tools/webrtc/livestreamingEditor/CanvasComposer.js',
                         '{{Media}}/js/tools/webrtc/livestreamingEditor/UserSpeechRecognizer.js',
                         '{{Media}}/js/tools/webrtc/livestreamingEditor/RoomSpeechRecognizer.js',
+                        '{{Media}}/js/tools/webrtc/livestreamingEditor/MediaInputSourceDialog.js',
+                        '{{Media}}/js/tools/webrtc/livestreamingEditor/CameraSourceDialog.js',
+                        '{{Media}}/js/tools/webrtc/livestreamingEditor/MicrophoneSourceDialog.js',
                         '{{Media}}/js/diagnostics/Diagnostics.js',
                         '{{Media}}/js/diagnostics/livestreamProbe.js'
                     ], function () {
@@ -2091,6 +2094,7 @@
                                         audioBtnCon,
                                         "Media/webrtc/popupDialog",
                                         {
+                                            triggerOn: 'lmb',
                                             content: [_audioTool.audioOutputListEl, _audioTool.audioinputListEl]
                                         }
                                     ),
@@ -3023,15 +3027,11 @@
                         cameraItemIconText.className = 'live-editor-sources-add-menu-text';
                         cameraItemIconText.innerHTML = 'Camera';
                         cameraItem.addEventListener('click', function (e) {
-                            addCameraPopup.showDialog({
+                            openCameraSourceDialog({
                                 onOk: function (e) {
-                                    if (!e.stream) {
-                                        alert('No media stream added');
-                                        return;
-                                    }
                                     if(e.sourceType == 'separate') {
                                         log('add camera source: separate', e);
-
+                                        // the stream now belongs to the source (stopped when the source is removed)
                                         addVideoInputSource({
                                             name: e.name,
                                             stream: e.stream,
@@ -3040,16 +3040,9 @@
                                         });
                                     } else {
                                         log('add camera source: webrtc');
-                                        let videoTracks = e.stream.getVideoTracks();
-                                        for (let t in videoTracks) {
-                                            videoTracks[t].stop();
-                                        }
+                                        // the dialog has already stopped its preview stream
                                         tool.webrtcSignalingLib.localMediaControls.toggleCameras({deviceId:e.deviceId});
                                     }
-                                    
-                                },
-                                onClose: function () {
-        
                                 }
                             });
                         })
@@ -3118,31 +3111,19 @@
                         micItemIconText.className = 'live-editor-sources-add-menu-text';
                         micItemIconText.innerHTML = 'Audio Input';
                         micItem.addEventListener('click', function (e) {
-                            addMicrophoneAudioPopup.showDialog({
+                            openMicrophoneSourceDialog({
                                 onOk: function (e) {
-                                    log('addMicrophoneAudioPopup: ', e);
-
-                                    if (!e.stream) {
-                                        alert('No media stream added');
-                                        return;
-                                    }
+                                    log('add audio input source', e);
                                     if(e.sourceType == 'separate') {
+                                        // the stream now belongs to the source (stopped when the source is removed)
                                         addAudioInputSource({
                                             name: e.name,
                                             stream: e.stream
                                         });
                                     } else {
-                                        log('add camera source: webrtc');
-                                        let audioTracks = e.stream.getAudioTracks();
-                                        for (let t in audioTracks) {
-                                            audioTracks[t].stop();
-                                        }
+                                        // the dialog has already stopped its own stream
                                         tool.webrtcSignalingLib.localMediaControls.toggleAudioInputs({deviceId:e.deviceId});
                                     }
-                                    
-                                },
-                                onClose: function () {
-        
                                 }
                             });
                         })
@@ -3895,411 +3876,28 @@
                         }
                     }())
 
-                    var addCameraPopup = (function () {
-                        var state = {
-                            _mediaStream: null,
-                            _source: null,
-                            rawVideoInputDevices: [],
-                            devicesList: [],
-                            constraints: { audio: false, video: { width: { ideal: 4096 }, height: { ideal: 2160 } } },
-                            set mediaStream(value) {
-                                this._mediaStream = value;
-        
-                                if (_okButtonEl) {
-                                    _okButtonEl.classList.remove('live-editor-button-inactive');
-                                }
-                            },
-                            get mediaStream() { return this._mediaStream; },
-                            set source(source) {
-                                this.mediaStream = source.sourceInstance.mediaStream;
-                                this._source = source;
-                                if (_nameInputEl) {
-                                    _nameInputEl.value = source.sourceInstance.name;
-                                }
-                            },
-                            get source() { return this._source; },
-                        }
-                        var options = null;
-                        var _popupDialog = null;
-                        var _dialogueEl = null;
-                        var _devicesListEl = null;
-                        var _cameraPreviewParentEl = null;
-                        var _previewVideoEl = null;
-                        var _nameInputEl = null;
-                        var _okButtonEl = null;
-                        var _noticesEl = null;
-        
-                        log('addCameraPopup')
-        
-                        function setDefaultSourceName() {
-                            let camerasNumber = 0;
-                            for (let i in _sourcesList) {
-                                if (_sourcesList[i].sourceInstance.sourceType == 'videoInput') {
-                                    camerasNumber++;
-                                }
-                            }
-                            sourceNameInput.value = 'Camera ' + (camerasNumber + 1);
-        
-                        }
-        
-                        function updateDevicesList() {
-                            for (let l in state.devicesList) {
-                                if (state.devicesList[l].optionEl && state.devicesList[l].optionEl.parentElement) {
-                                    state.devicesList[l].optionEl.parentElement.removeChild(state.devicesList[l].optionEl);
-                                }
-                            }
-                            state.devicesList = [];
-                            for (let i in state.rawVideoInputDevices) {
-                                let device = state.rawVideoInputDevices[i];
-                                let option = document.createElement('OPTION');
-                                option.value = device.deviceId
-                                option.innerHTML = device.label
-                                _devicesListEl.appendChild(option);
-                                state.devicesList.push({
-                                    optionEl: option,
-                                    id: device.deviceId,
-                                    label: device.label
-                                });
-                            }
-                        }
-        
-                        function updatePreview() {
-                            if (_previewVideoEl != null) {
-                                _previewVideoEl.srcObject = state.mediaStream;
-                                _previewVideoEl.play();
-                                return;
-                            }
-                            var video = _previewVideoEl = document.createElement('VIDEO');
-                            video.srcObject = state.mediaStream;
-                            video.muted = true;
-                            video.play();
-                            _cameraPreviewParentEl.appendChild(video);
-                        }
-                        function getVideoInputAfterSelectedOptions() {
-                            if (state.mediaStream != null && !options.source) {
-                                let tracks = state.mediaStream.getTracks();
-                                tracks.forEach(function (track) {
-                                    track.stop();
-                                });
-                            }
-        
-                            let selectedDeviceId = getSelectedCameraOption();
-                            state.constraints.video.deviceId = { exact: selectedDeviceId };
-    
-                            delete state.constraints.video.width;
-                            delete state.constraints.video.height;
-        
-                            delete state.constraints.video.frameRate;
-        
-                            log('getVideoInputAfterSelectedOptions', state.constraints.video);
-                            return navigator.mediaDevices.getUserMedia(state.constraints)
-                                .then(function (mediaStream) {
-                                    state.mediaStream = mediaStream;
-                                })
-                                .catch(onErrorHandler);
-                        }
-        
-                        function updateSelectedOption() {
-                            log('updateSelectedOption');
-                            if (state.mediaStream) {
-                                let deviceId = state.mediaStream.getVideoTracks()[0].getSettings().deviceId;
-                                for (let i in state.devicesList) {
-                                    if (state.devicesList[i].id == deviceId) {
-                                        log('updateSelectedOption: selected');
-                                        state.devicesList[i].optionEl.selected = true;
-                                    }
-                                }
-                            }
-                        }
-        
-                        function getSelectedCameraOption() {
-                            let selectedCameraId = _devicesListEl.value;
-                            if (!selectedCameraId || selectedCameraId == '') {
-                                selectedCameraId = state.devicesList[0].id;
-                            }
-                            return selectedCameraId;
-                        }
-        
-                        function loadInputDevicesAndGetStream() {
-                            state.rawVideoInputDevices = [];
-                            log('loadInputDevicesAndGetStream', state);
-                            return navigator.mediaDevices.getUserMedia(state.constraints)
-                                .then(function (mediaStream) {
-                                    state.mediaStream = mediaStream;
-                                    log('loadInputDevicesAndGetStream 2', state, state.mediaStream);
+                    // default name of a new camera / audio input source: 'Camera 2', 'Audio Input 3'...
+                    function defaultInputSourceName(sourceType, prefix) {
+                        let number = _scene.sceneInstance.sceneItems.filter(function (item) {
+                            return item.source && item.source.sourceType == sourceType;
+                        }).length;
+                        return prefix + ' ' + (number + 1);
+                    }
 
-                                    return navigator.mediaDevices.enumerateDevices()
-                                        .then(function (devices) {
-                                            devices.forEach(function (device) {
-                                                if (device.kind == 'videoinput') state.rawVideoInputDevices.push(device);
-                                            });
-                                        })
-                                        .catch(onErrorHandler);
-                                })
-                                .catch(onErrorHandler);
-        
-        
-                        }
-        
-                        function loadDialog() {
-                            if (state.rawVideoInputDevices.length != 0) {
-                                if (options.source != null) {
-                                    state.source = options.source;
-                                    updatePreview();
-                                    updateSelectedOption();
-                                } else {
-                                    state.mediaStream = null;
-                                    state._source = null;
-                                    state.constraints = { audio: false, video: { width: { ideal: 4096 }, height: { ideal: 2160 } } };
-                                    loadInputDevicesAndGetStream().then(function () {
-                                        updateDevicesList();
-                                        updatePreview();
-                                        updateSelectedOption();
-                                        setDefaultSourceName();
-                                    })
-                                }
-        
-                            } else {
-                                //load dialogue first time
-                                return navigator.mediaDevices.enumerateDevices()
-                                    .then(function (devices) {
-                                        let videoInputDevices = 0;
-                                        devices.forEach(function (device) {
-                                            if (device.kind == 'videoinput') videoInputDevices++
-                                        });
-                                        if (videoInputDevices != 0) {
-                                            loadInputDevicesAndGetStream().then(function () {
-                                                updateDevicesList();
-                                                updatePreview();
-                                                updateSelectedOption();
-                                                setDefaultSourceName();
-                                            })
-                                        } else {
-                                            showNotice('No video input devices detected');
-                                        }
-                                    })
-                                    .catch(onErrorHandler);
-        
-                            }
-                        }
-        
-                        function showDialog(optns) {
-                            options = optns;
-                            if(_popupDialog && !_popupDialog.active) {
-                                _popupDialog.show();
-                                return;
-                            } else if(_popupDialog) {
-                                return;
-                            }
-                            _popupDialog = new SimpleDialog({
-                                content: _dialogueEl, 
-                                rectangleToShowIn: null,
-                                className: 'live-editor-add-media-input',
-                                title: 'Add camera source'
-                            });
+                    // a new dialog for each opening (see CameraSourceDialog / MicrophoneSourceDialog)
+                    function openCameraSourceDialog(options) {
+                        return new Q.Media.WebRTC.livestreaming.CameraSourceDialog(tool, Object.assign({
+                            Dialog: SimpleDialog,
+                            defaultName: defaultInputSourceName('videoInput', 'Camera')
+                        }, options)).open();
+                    }
 
-                            loadDialog();
-                        }
-        
-                        function onErrorHandler(error) {
-                            log(error);
-                            _noticesEl.innerHTML = error.message;
-                        }
-        
-                        function showNotice(notice) {
-                            _noticesEl.innerHTML = notice;
-                        }
-        
-                        function hideDialog(okBtnClicked) {        
-                            if (!okBtnClicked && state.mediaStream != null && !options.source) {
-        
-                                let tracks = state.mediaStream.getTracks();
-        
-                                for (let t in tracks) {
-                                    tracks[t].stop();
-                                }
-                            }
-                            
-                            if(_popupDialog) _popupDialog.hide();
-                            
-                        }
-                    
-                        var boxContent = _dialogueEl = document.createElement('DIV');
-                        boxContent.className = 'live-editor-dialog-window-content';
-                        var cameraPreviewBox = document.createElement('DIV');
-                        cameraPreviewBox.className = 'live-editor-dialog-camera-preview';
-                        boxContent.appendChild(cameraPreviewBox);
-
-                        var cameraPreviewInner = _cameraPreviewParentEl = document.createElement('DIV');
-                        cameraPreviewInner.className = 'live-editor-dialog-camera-preview-inner';
-                        cameraPreviewBox.appendChild(cameraPreviewInner);
-
-                        var cameraPreviewNotices = _noticesEl = document.createElement('DIV');
-                        cameraPreviewNotices.className = 'live-editor-dialog-notices';
-                        cameraPreviewBox.appendChild(cameraPreviewNotices);
-
-                        var addSourceControls = document.createElement('DIV');
-                        addSourceControls.className = 'live-editor-dialog-add-source-controls';
-                        boxContent.appendChild(addSourceControls);
-
-                        var addSourceControlsInner = document.createElement('DIV');
-                        addSourceControlsInner.className = 'live-editor-dialog-add-source-controls-inner';
-                        addSourceControls.appendChild(addSourceControlsInner);
-        
-                        var videoInputDevicesCon = document.createElement('DIV');
-                        videoInputDevicesCon.className = 'live-editor-dialog-add-source-controls-item live-editor-dialog-add-source-controls-devices';
-                        addSourceControlsInner.appendChild(videoInputDevicesCon);
-
-                        var addSourceControlsDevicesCaption = document.createElement('DIV');
-                        addSourceControlsDevicesCaption.className = 'live-editor-dialog-add-source-controls-caption';
-                        addSourceControlsDevicesCaption.innerHTML = 'Devices ';
-                        videoInputDevicesCon.appendChild(addSourceControlsDevicesCaption);
-
-                        var addSourceControlsDevicesReload = document.createElement('DIV');
-                        addSourceControlsDevicesReload.className = 'live-editor-dialog-add-source-controls-reload';
-                        addSourceControlsDevicesReload.innerHTML = tool.icons.reload;
-                        addSourceControlsDevicesCaption.appendChild(addSourceControlsDevicesReload);
-
-                        var videoInputDevicesListCon = document.createElement('DIV');
-                        videoInputDevicesListCon.className = 'live-editor-dialog-add-source-controls-config live-editor-dialog-add-source-list-con';
-                        videoInputDevicesCon.appendChild(videoInputDevicesListCon);
-
-                        var videoInputDevicesList = _devicesListEl = document.createElement('SELECT');
-                        videoInputDevicesList.className = 'live-editor-dialog-add-source-devices-list';
-                        videoInputDevicesListCon.appendChild(videoInputDevicesList);
-        
-                        var sourceNameCon = document.createElement('DIV');
-                        sourceNameCon.className = 'live-editor-dialog-add-source-controls-item live-editor-dialog-add-source-controls-name';
-                        addSourceControlsInner.appendChild(sourceNameCon);
-
-                        var sourceNameCaption = document.createElement('DIV');
-                        sourceNameCaption.className = 'live-editor-dialog-add-source-controls-caption';
-                        sourceNameCaption.innerHTML = 'Name';
-                        sourceNameCon.appendChild(sourceNameCaption);
-
-                        var sourceNameInputCon = document.createElement('DIV');
-                        sourceNameInputCon.className = 'live-editor-dialog-add-source-controls-config live-editor-dialog-add-source-name-con';
-                        sourceNameCon.appendChild(sourceNameInputCon);
-                        
-                        var sourceNameInput = _nameInputEl = document.createElement('INPUT');
-                        sourceNameInput.className = 'live-editor-dialog-add-source-name-input';
-                        sourceNameInput.type = 'text';
-                        sourceNameInputCon.appendChild(sourceNameInput);
-        
-                        var sourceTypeCon = document.createElement('DIV');
-                        sourceTypeCon.className = 'live-editor-dialog-add-source-controls-item live-editor-dialog-add-source-controls-type';  
-                        addSourceControlsInner.appendChild(sourceTypeCon);
-                        
-                        var sourceTypeCaption = document.createElement('DIV');
-                        sourceTypeCaption.className = 'live-editor-dialog-add-source-controls-caption';
-                        sourceTypeCaption.innerHTML = '';
-                        sourceTypeCon.appendChild(sourceTypeCaption);
-                        
-                        var sourceTypeInputCon = document.createElement('DIV');
-                        sourceTypeInputCon.className = 'live-editor-dialog-add-source-controls-config live-editor-dialog-add-source-type-con';
-                        sourceTypeCon.appendChild(sourceTypeInputCon);
-                        
-                        var separateSourceTypeLabel = document.createElement('LABEL');
-                        separateSourceTypeLabel.className = 'live-editor-dialog-add-source-type-label';
-                        sourceTypeInputCon.appendChild(separateSourceTypeLabel);
-                        
-                        var separateSourceTypeInput = document.createElement('INPUT');
-                        separateSourceTypeInput.className = 'live-editor-dialog-add-source-type-input';
-                        separateSourceTypeInput.name = 'live-editor-video_input_type';
-                        separateSourceTypeInput.type = 'radio';
-                        separateSourceTypeInput.value = 'separate';
-                        separateSourceTypeInput.checked = 'true';
-                        separateSourceTypeLabel.appendChild(separateSourceTypeInput);
-                        
-                        var separateSourceTypeLabelText = document.createElement('SPAN');
-                        separateSourceTypeLabelText.className = 'live-editor-dialog-add-source-type-label-text';
-                        separateSourceTypeLabelText.innerHTML = 'Visible only in livestream';
-                        separateSourceTypeLabel.appendChild(separateSourceTypeLabelText);
-                        
-                        var webrtcSourceTypeLabel = document.createElement('LABEL');
-                        webrtcSourceTypeLabel.className = 'live-editor-dialog-add-source-type-label';
-                        sourceTypeInputCon.appendChild(webrtcSourceTypeLabel);
-                        
-                        var webrtcSourceTypeInput = document.createElement('INPUT');
-                        webrtcSourceTypeInput.className = 'live-editor-dialog-add-source-type-input';
-                        webrtcSourceTypeInput.name = 'live-editor-video_input_type';
-                        webrtcSourceTypeInput.type = 'radio';
-                        webrtcSourceTypeInput.value = 'webrtc';
-                        webrtcSourceTypeLabel.appendChild(webrtcSourceTypeInput);
-                        
-                        var webrtcSourceTypeLabelText = document.createElement('SPAN');
-                        webrtcSourceTypeLabelText.className = 'live-editor-dialog-add-source-type-label-text';
-                        webrtcSourceTypeLabelText.innerHTML = 'Visible to chat and in a livestream';
-                        webrtcSourceTypeLabel.appendChild(webrtcSourceTypeLabelText);
-        
-                        var dialogButtonsCon = document.createElement('DIV');
-                        dialogButtonsCon.className = 'live-editor-dialog-add-source-buttons-con';
-                        addSourceControls.appendChild(dialogButtonsCon);
-                        var okButton = _okButtonEl = document.createElement('BUTTON');
-                        okButton.innerHTML = 'OK';
-                        okButton.className = 'live-editor-dialog-add-source-ok-btn live-editor-button live-editor-button-inactive';
-                        dialogButtonsCon.appendChild(okButton);
-        
-                        _devicesListEl.addEventListener('change', function (e) {
-                            getVideoInputAfterSelectedOptions().then(function () {
-                                updatePreview();
-                            });
-                        })
-        
-                        addSourceControlsDevicesReload.addEventListener('click', function (e) {
-                            if (state.mediaStream != null && !options.source) {
-                                let tracks = state.mediaStream.getTracks();
-                                for (let t in tracks) {
-                                    tracks[t].stop();
-                                }
-                            }
-                            loadDialog();
-                        })
-        
-                        okButton.addEventListener('click', function (e) {
-                            let width = 'default', height = 'default', frameRate = 'default';
-                            if (state.constraints.video.width != null) {
-                                if (typeof state.constraints.video.width == 'object') {
-                                    width = state.constraints.video.width.exact;
-                                } else {
-                                    width = state.constraints.video.width;
-                                }
-                            }
-                            if (state.constraints.video.height != null) {
-                                if (typeof state.constraints.video.height == 'object') {
-                                    height = state.constraints.video.height.exact;
-                                } else {
-                                    height = state.constraints.video.height;
-                                }
-                            }
-                            if (state.constraints.video.frameRate != null) {
-                                if (typeof state.constraints.video.frameRate == 'object') {
-                                    frameRate = state.constraints.video.frameRate.exact;
-                                } else {
-                                    frameRate = state.constraints.video.frameRate;
-                                }
-                            }
-                            log('onok state', state.mediaStream);
-                            if (options && options.onOk != null) {
-                                let selectedDeviceId = getSelectedCameraOption();
-
-                                options.onOk({
-                                    stream: state.mediaStream,
-                                    name: sourceNameInput.value,
-                                    originalSize: { width: width, height: height },
-                                    frameRate: frameRate,
-                                    deviceId: selectedDeviceId,
-                                    sourceType: separateSourceTypeInput.checked ? 'separate' : 'webrtc'
-                                });
-                            }
-                            hideDialog(true);
-                        })
-        
-                        return {
-                            hideDialog: hideDialog,
-                            showDialog: showDialog,
-                        }
-                    }())
+                    function openMicrophoneSourceDialog(options) {
+                        return new Q.Media.WebRTC.livestreaming.MicrophoneSourceDialog(tool, Object.assign({
+                            Dialog: SimpleDialog,
+                            defaultName: defaultInputSourceName('audioInput', 'Audio Input')
+                        }, options)).open();
+                    }
 
                     /*var addTeleconferencePopup = (function () {
                         var _dialogEl = null;
@@ -4501,351 +4099,6 @@
                         }
                     }())
 
-                    var addMicrophoneAudioPopup = (function () {
-                        var state = {
-                            _mediaStream: null,
-                            _source: null,
-                            rawAudioInputDevices: [],
-                            devicesList: [],
-                            constraints: { audio: true, video: false },
-                            set mediaStream(value) {
-                                this._mediaStream = value;
-        
-                                if (_okButtonEl) {
-                                    _okButtonEl.classList.remove('live-editor-button-inactive');
-                                }
-                            },
-                            get mediaStream() { return this._mediaStream; },
-                            set source(source) {
-                                this.mediaStream = source.sourceInstance.mediaStream;
-                                this._source = source;
-                                if (_nameInputEl) {
-                                    _nameInputEl.value = source.sourceInstance.name;
-                                }
-                            },
-                            get source() { return this._source; },
-                        }
-                        var options = null;
-                        var _popupDialog = null;
-                        var _dialogueEl = null;
-                        var _devicesListEl = null;
-                        var _nameInputEl = null;
-                        var _okButtonEl = null;
-                        var _noticesEl = null;
-        
-                        log('addMicrophoneAudioPopup')
-        
-                        function setDefaultSourceName() {
-                            let micsNumber = 0;
-                            for (let i in _sourcesList) {
-                                if (_sourcesList[i].sourceInstance.sourceType == 'audioInput') {
-                                    micsNumber++;
-                                }
-                            }
-                            sourceNameInput.value = 'Audio Input ' + (micsNumber + 1);
-        
-                        }
-        
-                        function updateDevicesList() {
-                            log('addMicrophoneAudioPopup: updateDevicesList');
-                            for (let l in state.devicesList) {
-                                if (state.devicesList[l].optionEl && state.devicesList[l].optionEl.parentElement) {
-                                    state.devicesList[l].optionEl.parentElement.removeChild(state.devicesList[l].optionEl);
-                                }
-                            }
-                            state.devicesList = [];
-                            for (let i in state.rawAudioInputDevices) {
-                                let device = state.rawAudioInputDevices[i];
-                                let option = document.createElement('OPTION');
-                                option.value = device.deviceId
-                                option.innerHTML = device.label
-                                _devicesListEl.appendChild(option);
-                                state.devicesList.push({
-                                    optionEl: option,
-                                    id: device.deviceId,
-                                    label: device.label
-                                });
-                            }
-                        }
-        
-                        function getAudioInputAfterSelectedOptions() {
-                            if (state.mediaStream != null && !options.source) {
-                                let tracks = state.mediaStream.getTracks();
-                                tracks.forEach(function (track) {
-                                    track.stop();
-                                });
-                            }
-        
-                            let selectedDeviceId = getSelectedMicOption();
-                            state.constraints.video.deviceId = { exact: selectedDeviceId };
-    
-                            return navigator.mediaDevices.getUserMedia(state.constraints)
-                                .then(function (mediaStream) {
-                                    state.mediaStream = mediaStream;
-                                })
-                                .catch(onErrorHandler);
-                        }
-        
-                        function updateSelectedOption() {
-                            log('updateSelectedOption');
-                            if (state.mediaStream) {
-                                let deviceId = state.mediaStream.getAudioTracks()[0].getSettings().deviceId;
-                                for (let i in state.devicesList) {
-                                    if (state.devicesList[i].id == deviceId) {
-                                        log('updateSelectedOption: selected');
-                                        state.devicesList[i].optionEl.selected = true;
-                                    }
-                                }
-                            }
-                        }
-        
-                        function getSelectedMicOption() {
-                            let selectedCameraId = _devicesListEl.value;
-                            if (!selectedCameraId || selectedCameraId == '') {
-                                selectedCameraId = state.devicesList[0].id;
-                            }
-                            return selectedCameraId;
-                        }
-        
-                        function loadInputDevicesAndGetStream() {
-                            state.rawAudioInputDevices = [];
-                            log('loadInputDevicesAndGetStream', state.constraints.video.frameRate);
-                            return navigator.mediaDevices.getUserMedia(state.constraints)
-                                .then(function (mediaStream) {
-                                    state.mediaStream = mediaStream;
-                                    return navigator.mediaDevices.enumerateDevices()
-                                        .then(function (devices) {
-                                            devices.forEach(function (device) {
-                                                if (device.kind == 'audioinput') state.rawAudioInputDevices.push(device);
-                                            });
-                                        })
-                                        .catch(onErrorHandler);
-                                })
-                                .catch(onErrorHandler);
-        
-        
-                        }
-        
-                        function loadDialog() {
-                            if (state.rawAudioInputDevices.length != 0) {
-                                if (options.source != null) {
-                                    state.source = options.source;
-                                    updateSelectedOption();
-                                } else {
-                                    loadInputDevicesAndGetStream().then(function () {
-                                        updateDevicesList();
-                                        updateSelectedOption();
-                                        setDefaultSourceName();
-                                    })
-                                }
-        
-                            } else {
-                                //load dialogue first time
-                                return navigator.mediaDevices.enumerateDevices()
-                                    .then(function (devices) {
-                                        let audioInputDevices = 0;
-                                        devices.forEach(function (device) {
-                                            if (device.kind == 'audioinput') audioInputDevices++
-                                        });
-                                        if (audioInputDevices != 0) {
-                                            loadInputDevicesAndGetStream().then(function () {
-                                                updateDevicesList();
-                                                updateSelectedOption();
-                                                setDefaultSourceName();
-                                            })
-                                        } else {
-                                            showNotice('No audio input devices detected');
-                                        }
-                                    })
-                                    .catch(onErrorHandler);
-        
-                            }
-                        }
-        
-                        function showDialog(optns) {
-                            options = optns;
-                            if(_popupDialog && !_popupDialog.active) {
-                                _popupDialog.show();
-                                return;
-                            } else if(_popupDialog) {
-                                return;
-                            }
-                            _popupDialog = new SimpleDialog({
-                                content: _dialogueEl, 
-                                rectangleToShowIn: null,
-                                className: 'live-editor-add-media-input live-editor-add-audio-input',
-                                title: 'Add input audio source'
-                            });
-
-                            loadDialog();
-                        }
-        
-                        function onErrorHandler(error) {
-                            log(error);
-                            //_noticesEl.innerHTML = error.message;
-                        }
-        
-                        function showNotice(notice) {
-                            log('addMicrophoneAudioPopup', notice);
-                            //_noticesEl.innerHTML = notice;
-                        }
-        
-                        function hideDialog(okBtnClicked) {
-        
-                            if (!okBtnClicked && state.mediaStream != null && !options.source) {
-        
-                                let tracks = state.mediaStream.getTracks();
-        
-                                for (let t in tracks) {
-                                    tracks[t].stop();
-                                }
-                            }
-                            if(_popupDialog) _popupDialog.hide();
-        
-                            state.mediaStream = null;
-                            state._source = null;
-                            state.constraints = { audio: true, video: false};
-                        }
-                        
-                        var boxContent = _dialogueEl = document.createElement('DIV');
-                        boxContent.className = 'live-editor-dialog-window-content live-editor-dialog-window-add-mic';
-        
-                        var addSourceControls = document.createElement('DIV');
-                        addSourceControls.className = 'live-editor-dialog-add-source-controls';
-                        boxContent.appendChild(addSourceControls);
-                        
-                        var addSourceControlsInner = document.createElement('DIV');
-                        addSourceControlsInner.className = 'live-editor-dialog-add-source-controls-inner';
-                        addSourceControls.appendChild(addSourceControlsInner);
-
-                        var audioInputDevicesCon = document.createElement('DIV');
-                        audioInputDevicesCon.className = 'live-editor-dialog-add-source-controls-item live-editor-dialog-add-source-controls-devices';
-                        addSourceControlsInner.appendChild(audioInputDevicesCon);
-                        
-                        var addSourceControlsDevicesCaption = document.createElement('DIV');
-                        addSourceControlsDevicesCaption.className = 'live-editor-dialog-add-source-controls-caption';
-                        addSourceControlsDevicesCaption.innerHTML = 'Devices ';
-                        audioInputDevicesCon.appendChild(addSourceControlsDevicesCaption);
-                        
-                        var addSourceControlsDevicesReload = document.createElement('DIV');
-                        addSourceControlsDevicesReload.className = 'live-editor-dialog-add-source-controls-reload';
-                        addSourceControlsDevicesReload.innerHTML = tool.icons.reload;
-                        addSourceControlsDevicesCaption.appendChild(addSourceControlsDevicesReload);
-                        
-                        var audioInputDevicesListCon = document.createElement('DIV');
-                        audioInputDevicesListCon.className = 'live-editor-dialog-add-source-controls-config live-editor-dialog-add-source-list-con';
-                        audioInputDevicesCon.appendChild(audioInputDevicesListCon);
-                        
-                        var audioInputDevicesList = _devicesListEl = document.createElement('SELECT');
-                        audioInputDevicesList.className = 'live-editor-dialog-add-source-devices-list';
-                        audioInputDevicesListCon.appendChild(audioInputDevicesList);
-        
-                        var sourceNameCon = document.createElement('DIV');
-                        sourceNameCon.className = 'live-editor-dialog-add-source-controls-item live-editor-dialog-add-source-controls-name';
-                        addSourceControlsInner.appendChild(sourceNameCon);
-                        
-                        var sourceNameCaption = document.createElement('DIV');
-                        sourceNameCaption.className = 'live-editor-dialog-add-source-controls-caption';
-                        sourceNameCaption.innerHTML = 'Name';
-                        sourceNameCon.appendChild(sourceNameCaption);
-                        
-                        var sourceNameInputCon = document.createElement('DIV');
-                        sourceNameInputCon.className = 'live-editor-dialog-add-source-controls-config live-editor-dialog-add-source-name-con';
-                        sourceNameCon.appendChild(sourceNameInputCon);
-                        
-                        var sourceNameInput = _nameInputEl = document.createElement('INPUT');
-                        sourceNameInput.className = 'live-editor-dialog-add-source-name-input';
-                        sourceNameInput.type = 'text';
-                        sourceNameInputCon.appendChild(sourceNameInput);
-        
-                        var sourceTypeCon = document.createElement('DIV');
-                        sourceTypeCon.className = 'live-editor-dialog-add-source-controls-item live-editor-dialog-add-source-controls-type';
-                        addSourceControlsInner.appendChild(sourceTypeCon);
-                        var sourceTypeCaption = document.createElement('DIV');
-                        sourceTypeCaption.className = 'live-editor-dialog-add-source-controls-caption';
-                        sourceTypeCaption.innerHTML = '';
-                        sourceTypeCon.appendChild(sourceTypeCaption);
-                        
-                        var sourceTypeInputCon = document.createElement('DIV');
-                        sourceTypeInputCon.className = 'live-editor-dialog-add-source-controls-config live-editor-dialog-add-source-type-con';
-                        sourceTypeCon.appendChild(sourceTypeInputCon);
-                        
-                        var separateSourceTypeLabel = document.createElement('LABEL');
-                        separateSourceTypeLabel.className = 'live-editor-dialog-add-source-type-label';
-                        sourceTypeInputCon.appendChild(separateSourceTypeLabel);
-                        
-                        var separateSourceTypeInput = document.createElement('INPUT');
-                        separateSourceTypeInput.className = 'live-editor-dialog-add-source-type-input';
-                        separateSourceTypeInput.name = 'live-editor-audio_input_type';
-                        separateSourceTypeInput.type = 'radio';
-                        separateSourceTypeInput.value = 'separate';
-                        separateSourceTypeInput.checked = 'true';
-                        separateSourceTypeLabel.appendChild(separateSourceTypeInput);
-                        
-                        var separateSourceTypeLabelText = document.createElement('SPAN');
-                        separateSourceTypeLabelText.className = 'live-editor-dialog-add-source-type-label-text';
-                        separateSourceTypeLabelText.innerHTML = 'Only livestream viewers will hear this source';
-                        separateSourceTypeLabel.appendChild(separateSourceTypeLabelText);
-                        
-                        var webrtcSourceTypeLabel = document.createElement('LABEL');
-                        webrtcSourceTypeLabel.className = 'live-editor-dialog-add-source-type-label';
-                        sourceTypeInputCon.appendChild(webrtcSourceTypeLabel);
-                        
-                        var webrtcSourceTypeInput = document.createElement('INPUT');
-                        webrtcSourceTypeInput.className = 'live-editor-dialog-add-source-type-input';
-                        webrtcSourceTypeInput.name = 'live-editor-audio_input_type';
-                        webrtcSourceTypeInput.type = 'radio';
-                        webrtcSourceTypeInput.value = 'webrtc';
-                        webrtcSourceTypeLabel.appendChild(webrtcSourceTypeInput);
-
-                        var webrtcSourceTypeLabelText = document.createElement('SPAN');
-                        webrtcSourceTypeLabelText.className = 'live-editor-dialog-add-source-type-label-text';
-                        webrtcSourceTypeLabelText.innerHTML = 'Evryone will hear this source';
-                        webrtcSourceTypeLabel.appendChild(webrtcSourceTypeLabelText);
-        
-                        var dialogButtonsCon = document.createElement('DIV');
-                        dialogButtonsCon.className = 'live-editor-dialog-add-source-buttons-con';
-                        boxContent.appendChild(dialogButtonsCon);
-                        var okButton = _okButtonEl = document.createElement('BUTTON');
-                        okButton.innerHTML = 'OK';
-                        okButton.className = 'live-editor-dialog-add-source-ok-btn live-editor-button live-editor-button-inactive';
-                        dialogButtonsCon.appendChild(okButton);
-
-                        _devicesListEl.addEventListener('change', function (e) {
-                            getAudioInputAfterSelectedOptions().then(function () {
-
-                            });
-                        })
-        
-                        addSourceControlsDevicesReload.addEventListener('click', function (e) {
-                            if (state.mediaStream != null && !options.source) {
-                                let tracks = state.mediaStream.getTracks();
-                                for (let t in tracks) {
-                                    tracks[t].stop();
-                                }
-                            }
-                            loadDialog();
-                        })
-        
-                        okButton.addEventListener('click', function (e) {
-                            if (options && options.onOk != null) {
-                                let selectedDeviceId = getSelectedMicOption();
-                                options.onOk({
-                                    stream: state.mediaStream,
-                                    name: sourceNameInput.value,
-                                    deviceId: selectedDeviceId,
-                                    sourceType: separateSourceTypeInput.checked ? 'separate' : 'webrtc'
-                                });
-                            }
-                            hideDialog(true);
-                        })
-        
-                        return {
-                            hideDialog: hideDialog,
-                            showDialog: showDialog,
-                        }
-                    }())
-
                     var invitePopup = (function () {
                         var _popupEl = null;
                         var _popupDialog = null;
@@ -4915,20 +4168,17 @@
                             if (_type == 'visualSource') {
                                 var activeScene = scenesInterface.getActive();
                                 let selectedSource = activeScene.sourcesInterface.getSelectedSource();
-                                if (selectedSource.sourceInstance.sourceType == 'videoInput' && !selectedSource.sourceInstance.isScreensharing) {
+                                if (selectedSource.sourceInstance.sourceType == 'videoInput') {
                                     let preferencesItem = document.createElement('DIV');
                                     preferencesItem.className = 'live-editor-context-item';
                                     preferencesItem.innerHTML = 'Preferences';
                                     _contextMenu.appendChild(preferencesItem);
                                     preferencesItem.addEventListener('click', function () {
-                                        addCameraPopup.showDialog({
-                                            source: selectedSource,
+                                        openCameraSourceDialog({
+                                            source: selectedSource.sourceInstance,
                                             onOk: function (e) {
-                                                if (!e.stream) {
-                                                    alert('No media stream added');
-                                                }
-
                                                 if(e.sourceType == 'separate') {
+                                                    // a new stream replaces (and stops) the source's previous one in update()
                                                     selectedSource.sourceInstance.update({
                                                         stream: e.stream,
                                                         name: e.name,
@@ -4936,41 +4186,11 @@
                                                         frameRate: e.frameRate
                                                     });
                                                 } else {
-                                                    log('add camera source: webrtc');
-                                                    let videoTracks = e.stream.getVideoTracks();
-                                                    for (let t in videoTracks) {
-                                                        videoTracks[t].stop();
-                                                    }
+                                                    log('camera source -> webrtc camera');
+                                                    // removing the source releases its stream
                                                     activeScene.sourcesInterface.removeSource();
                                                     tool.webrtcSignalingLib.localMediaControls.toggleCameras({deviceId:e.deviceId});
                                                 }
-
-                                                
-                                            },
-                                            onClose: function () {
-
-                                            }
-                                        });
-                                    });
-                                } else if (selectedSource.sourceInstance.sourceType == 'videoInput' && selectedSource.sourceInstance.isScreensharing) {
-                                    let preferencesItem = document.createElement('DIV');
-                                    preferencesItem.className = 'live-editor-context-item';
-                                    preferencesItem.innerHTML = 'Preferences';
-                                    _contextMenu.appendChild(preferencesItem);
-                                    preferencesItem.addEventListener('click', function () {
-                                        addScreensharingInputPopup.showDialog({
-                                            source: selectedSource,
-                                            onOk: function (e) {
-                                                if (!e.stream) {
-                                                    alert('No media stream added');
-                                                }
-                                                selectedSource.sourceInstance.update({
-                                                    stream: e.stream,
-                                                    name: e.name
-                                                });
-                                            },
-                                            onClose: function () {
-
                                             }
                                         });
                                     });
@@ -7417,12 +6637,22 @@
                     this.events = new Q.Media.WebRTC.EventSystem();
 
                     this.hide = function (e) {
+                        let wasShown = dialogInstance.dialogEl.parentElement != null;
                         if (!e || (e && e.target.offsetParent != dialogInstance.dialogEl || e.target == this.closeButtonEl)) {
                             if (dialogInstance.dialogEl.parentElement) dialogInstance.dialogEl.parentElement.removeChild(dialogInstance.dialogEl);
                             togglePopupClassName('', false, false);
                         }
                         dialogInstance.active = false;
-                        //delete this;
+                        // options.onHide: e.g. a dialog made for one opening destroys itself when hidden (close button, Escape)
+                        if (wasShown && !dialogInstance.dialogEl.parentElement && options.onHide) options.onHide();
+                    }
+
+                    // for dialogs made for one opening: hides it (without onHide) and removes its listeners
+                    this.destroy = function () {
+                        if (dialogInstance.dialogEl.parentElement) dialogInstance.dialogEl.parentElement.removeChild(dialogInstance.dialogEl);
+                        dialogInstance.active = false;
+                        window.removeEventListener('keyup', onKeyUp);
+                        if (dialogInstance.resizeObserver) dialogInstance.resizeObserver.disconnect();
                     }
         
                     this.show = function (e) {
@@ -7619,7 +6849,8 @@
                         }
                     );
 
-                    window.addEventListener('keyup', function (e) {
+                    window.addEventListener('keyup', onKeyUp);
+                    function onKeyUp(e) {
                         if (!(e instanceof KeyboardEvent)) {
                             return;
                         }
@@ -7639,9 +6870,9 @@
                                 if(dialogInstance.dialogEl == existingPopupDialogsArr[0]) {
                                     dialogInstance.hide();
                                 }
-                            }   
-                        }    
-                    });
+                            }
+                        }
+                    }
 
                     this.resizeObserver = new window.ResizeObserver(function (entries) {
                         for (const entry of entries) {
