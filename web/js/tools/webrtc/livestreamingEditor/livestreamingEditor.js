@@ -1741,11 +1741,27 @@
                         function ListItem(webrtcUserInstance, groupSceneitem) {
                             let listItemInstance = this;
                             this.webrtcUserInstance = webrtcUserInstance;
+                            this.groupSceneitem = groupSceneitem;
                             // the WebRTCUser may be moved to a new participant object (reconnect), so always read it from there
                             Object.defineProperty(this, 'participantInstance', {
                                 get() { return webrtcUserInstance.participant; }
                             });
+                            Object.defineProperty(this, 'sceneItemInstance', {
+                                get() { return this.getUsersMainItem(); }
+                            });
                             this.sceneItems = {};
+                            this.getUsersMainItem = function () {
+                                let usersIntems = listItemInstance.groupSceneitem.getUsersSceneItems(listItemInstance.webrtcUserInstance);
+                                let mainItem;
+                                for(let item of usersIntems) {
+                                    if(item.source == listItemInstance.webrtcUserInstance.sources.audio || item.source == listItemInstance.webrtcUserInstance.sources.camera) {
+                                        mainItem = item;
+                                    }
+                                }
+
+                                return mainItem;
+                            };
+
                             this.listType = 'mainParticipantVideo';
                             this.itemEl = null;
                             this.visibilityIconEl = null;
@@ -2789,10 +2805,10 @@
                         }
 
                         _eventDispatcher.dispatch('sourceSelected', _selectedSource);
-                        if(_selectedSource.listType == 'mainParticipantVideo') {
+                        /* if(_selectedSource.listType == 'mainParticipantVideo') {
                             optionsColumn.update();
                             return;
-                        }
+                        } */
                         if(!_selectedSource.sceneItemInstance) return;
                         log('selectSource _selectedSource', _selectedSource)
 
@@ -2811,7 +2827,28 @@
                             sourceItem.resizingElementTool.events.removeAllHandlers('moving');
                             sourceItem.resizingElementTool.events.removeAllHandlers('resizing');
                         }
-                        if(_selectedSource.sourceInstance.sourceType == 'group' && _selectedSource.sourceInstance.groupType == 'webrtc') {
+                        if (_selectedSource.sceneItemInstance.source.sourceType == 'webrtc') {
+                            log('SELECT WEBRTC', sourceItem)
+                            var sourceRect = _selectedSource.sceneItemInstance.rect;
+                            log('SELECT WEBRTC sourceRect', sourceRect)
+
+                            let scaledWidth = sourceRect.width / timesBigger;
+                            let scaledHeight = sourceRect.height / timesBigger;
+                            let scaledTop = top + sourceRect.y / timesBigger;
+                            let scaledLeft = left + sourceRect.x / timesBigger;
+
+                            log('SELECT WEBRTC size', scaledWidth, scaledHeight, scaledTop, scaledLeft)
+                            //sourceItem.resizingElement.style.display = 'block';
+                            activeDialog.previewBoxEl.appendChild(sourceItem.resizingElement);
+
+                            sourceItem.resizingElement.style.width = scaledWidth + 'px';
+                            sourceItem.resizingElement.style.height = scaledHeight + 'px';
+                            sourceItem.resizingElement.style.top = scaledTop + 'px';
+                            sourceItem.resizingElement.style.left = scaledLeft + 'px';
+                            sourceItem.resizingElement.style.border = '1px solid red';
+                            sourceItem.resizingElement.style.boxSizing = 'border-box';
+                            //hideResizingElement();
+                        } else if(_selectedSource.sourceInstance.sourceType == 'group' && _selectedSource.sourceInstance.groupType == 'webrtc') {
                             var groupRect = _selectedSource.sceneItemInstance.rect;
                             log('selectSource if1')
 
@@ -2851,27 +2888,6 @@
                                     _selectedSource.sceneItemInstance.rect.y = topPos * timesBigger;
                                 }
                             });
-                        } else if(_selectedSource.sourceInstance.sourceType == 'webrtc') {  
-                            log('SELECT WEBRTC', sourceItem)
-                            var sourceRect = _selectedSource.sceneItemInstance.rect;
-                            log('SELECT WEBRTC sourceRect', sourceRect)
-
-                            let scaledWidth = sourceRect.width / timesBigger;
-                            let scaledHeight = sourceRect.height / timesBigger;
-                            let scaledTop = top + sourceRect.y / timesBigger;
-                            let scaledLeft = left + sourceRect.x / timesBigger;
-
-                            log('SELECT WEBRTC size', scaledWidth, scaledHeight, scaledTop, scaledLeft)
-                            //sourceItem.resizingElement.style.display = 'block';
-                            activeDialog.previewBoxEl.appendChild(sourceItem.resizingElement);
-
-                            sourceItem.resizingElement.style.width = scaledWidth + 'px';
-                            sourceItem.resizingElement.style.height = scaledHeight + 'px';
-                            sourceItem.resizingElement.style.top = scaledTop + 'px';
-                            sourceItem.resizingElement.style.left = scaledLeft + 'px';
-                            sourceItem.resizingElement.style.border = '1px solid red';
-                            sourceItem.resizingElement.style.boxSizing = 'border-box';
-                            //hideResizingElement();
                         } else if(_selectedSource.sourceInstance.sourceType == 'image' || _selectedSource.sourceInstance.sourceType == 'video' || _selectedSource.sourceInstance.sourceType == 'videoInput' || _selectedSource.sourceInstance.sourceType == 'reactions') {
                             log('selectSource if2')
                             //showResizingElement();

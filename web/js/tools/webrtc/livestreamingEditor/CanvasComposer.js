@@ -4010,10 +4010,10 @@ function GroupSceneItem(sourceInstance, sceneId, tool) {
         defaultLayout: getOptions().liveStreaming && getOptions().liveStreaming.defaultLayout ? getOptions().liveStreaming.defaultLayout : 'tiledStreamingLayout',
     };
 
-    this.getParticipantSceneItems = function (participant) {
+    this.getUsersSceneItems = function (webrtcUser) {
         let items = [];
         for(let [key, item] of this.items) {
-            if(item.source.participant == participant) {
+            if(item.source.webrtcUser == webrtcUser) {
                 items.push(item);
             }
         }
