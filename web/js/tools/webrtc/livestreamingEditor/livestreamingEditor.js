@@ -2177,6 +2177,7 @@
                                         "Media/webrtc/popupDialog",
                                         {
                                             triggerOn: 'lmb',
+                                            hideOnMouseLeave: true,
                                             content: [_audioTool.audioOutputListEl, _audioTool.audioinputListEl]
                                         }
                                     ),
@@ -2210,6 +2211,8 @@
                                             videoBtnCon,
                                             "Media/webrtc/popupDialog",
                                             {
+                                                triggerOn: 'lmb',
+                                                hideOnMouseLeave: true,
                                                 content: _videoTool.videoinputListEl,
                                                 className: 'live-editor-participants-item-camera-btn-popup'
                                             }
@@ -2275,6 +2278,8 @@
                                         listItemInstance.screenIconEl.parentElement,
                                         "Media/webrtc/popupDialog",
                                         {
+                                            triggerOn: 'lmb',
+                                            hideOnMouseLeave: true,
                                             content: _videoTool.videoinputListEl,
                                             className: 'live-editor-participants-item-screen-btn-popup'
                                         }
