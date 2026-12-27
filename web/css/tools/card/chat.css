@@ -1,60 +1,185 @@
-/* Media/card/chat tool styles */
+/* Media/card/chat and Media/chart/chat styles.
+   Light is the default. Dark mode follows prefers-color-scheme, like Q.css and
+   Streams/chat.css do. Dialog text color is inherited from the dialog, so
+   these rules only add neutral tints that read on a light or a dark surface. */
 
-/* ── Composer dialog ─────────────────────────────────────────────────────── */
+.Media_card_composer_dialog,
+.Media_chart_composer_dialog,
+.Media_card_picker_dialog,
+.Media_card_chat_preview,
+.Media_presentation_commands_modes {
+    --Media-field-bg: rgba(0, 0, 0, 0.04);
+    --Media-field-border: rgba(0, 0, 0, 0.28);
+    --Media-field-placeholder: rgba(0, 0, 0, 0.4);
+    --Media-divider: rgba(0, 0, 0, 0.12);
+    --Media-hover: rgba(0, 0, 0, 0.07);
+    --Media-accent: #2563eb;
+    --Media-accent-bg: rgba(37, 99, 235, 0.08);
+    --Media-accent-border: rgba(37, 99, 235, 0.3);
+    --Media-focus: rgba(37, 99, 235, 0.55);
+    --Media-focus-ring: rgba(37, 99, 235, 0.18);
+    --Media-muted: rgba(0, 0, 0, 0.55);
+}
 
-.Media_card_composer_dialog .Q_dialog_content {
-    padding: 12px 16px 20px;
+@media (prefers-color-scheme: dark) {
+    .Media_card_composer_dialog,
+    .Media_chart_composer_dialog,
+    .Media_card_picker_dialog,
+    .Media_card_chat_preview,
+    .Media_presentation_commands_modes {
+        --Media-field-bg: rgba(255, 255, 255, 0.07);
+        --Media-field-border: rgba(255, 255, 255, 0.25);
+        --Media-field-placeholder: rgba(255, 255, 255, 0.4);
+        --Media-divider: rgba(255, 255, 255, 0.12);
+        --Media-hover: rgba(255, 255, 255, 0.1);
+        --Media-accent: #60a5fa;
+        --Media-accent-bg: rgba(96, 165, 250, 0.12);
+        --Media-accent-border: rgba(96, 165, 250, 0.35);
+        --Media-focus: rgba(250, 204, 21, 0.75);
+        --Media-focus-ring: rgba(250, 204, 21, 0.2);
+        --Media-muted: rgba(255, 255, 255, 0.6);
+    }
+}
+
+/* ── Composer dialogs (card and chart forms) ─────────────────────────────── */
+
+.Media_card_composer_dialog .Q_dialog_content,
+.Media_chart_composer_dialog .Q_dialog_content {
+    padding: 14px 16px 22px;
 }
 
 .Media_card_composer_row {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin-bottom: 12px;
+    gap: 5px;
+    margin-bottom: 14px;
 }
 
 .Media_card_composer_row label {
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    opacity: 0.55;
+    color: var(--Media-muted);
 }
 
 .Media_card_composer_row input[type=text],
+.Media_card_composer_row input:not([type]),
 .Media_card_composer_row textarea {
     display: block;
     width: 100%;
     box-sizing: border-box;
-    height: 38px;
-    padding: 8px 10px;
-    border: 1px solid rgba(255,255,255,0.12);
-    border-radius: 6px;
-    font-size: 14px;
+    height: 40px;
+    padding: 8px 12px;
+    border: 1px solid var(--Media-field-border);
+    border-radius: 8px;
+    font-size: 15px;
     font-family: inherit;
     line-height: 1.4;
-    background: var(--Q-input-bg, rgba(255,255,255,0.06));
-    color: var(--Q-input-color, #e8e6e0);
-    transition: border-color 0.15s;
+    background: var(--Media-field-bg);
+    color: inherit;
+    transition: border-color 0.15s, box-shadow 0.15s;
     -webkit-appearance: none;
+    appearance: none;
+}
+
+.Media_card_composer_row input::placeholder,
+.Media_card_composer_row textarea::placeholder {
+    color: var(--Media-field-placeholder);
+    opacity: 1;
 }
 
 .Media_card_composer_row textarea {
     height: auto;
-    min-height: 72px;
+    min-height: 80px;
     resize: vertical;
 }
 
 .Media_card_composer_row input[type=text]:focus,
+.Media_card_composer_row input:not([type]):focus,
 .Media_card_composer_row textarea:focus {
     outline: none;
-    border-color: rgba(232, 197, 71, 0.6);
-    box-shadow: 0 0 0 3px rgba(232, 197, 71, 0.08);
+    border-color: var(--Media-focus);
+    box-shadow: 0 0 0 3px var(--Media-focus-ring);
 }
 
-/* ── Preview in chat bubble ──────────────────────────────────────────────── */
+/* Chart data textareas: one data row per line, so monospace shows alignment */
+.Media_chart_composer textarea[name=items_raw],
+.Media_chart_composer textarea[name=series_raw] {
+    font-family: ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
+    font-size: 13px;
+    min-height: 120px;
+}
 
-/* Card previews in the chat stream */
+.Media_chart_composer .Media_chart_composer_hint {
+    display: block;
+    font-size: 12px;
+    line-height: 1.4;
+    margin-top: 2px;
+    color: var(--Media-muted);
+}
+
+/* ── Visualizations picker dialog ────────────────────────────────────────── */
+
+.Media_card_picker_dialog .Q_dialog_content {
+    padding: 4px 0 12px;
+}
+
+.Media_card_picker {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.Media_card_picker_item {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 52px;
+    padding: 8px 20px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--Media-divider);
+    -webkit-tap-highlight-color: transparent;
+    transition: background 0.12s;
+}
+
+.Media_card_picker_item:last-child {
+    border-bottom: none;
+}
+
+.Media_card_picker_item:hover,
+.Media_card_picker_item:active {
+    background: var(--Media-hover);
+}
+
+.Media_card_picker_emoji {
+    flex: 0 0 32px;
+    text-align: center;
+    font-size: 24px;
+    line-height: 1;
+}
+
+.Media_card_picker_title {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+/* ── + menu items ─────────────────────────────────────────────────────────── */
+/* Emojis are passed via addMenuItem({ emoji: ... }) and rendered in the icon
+   slot, so they line up with the image icons of the other addons. */
+
+.Streams_chat_addon .Streams_chat_addon_icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.Streams_chat_addon .Streams_chat_addon_emoji {
+    font-size: 24px;   /* matches the rendered width of .Streams_chat_addon_icon img */
+    line-height: 1;
+}
+
+/* ── Previews in the chat feed ───────────────────────────────────────────── */
+
 .Streams_chat_bubble .Media_card_preview {
     display: flex;
     align-items: center;
@@ -62,13 +187,13 @@
     padding: 8px 10px;
     border-radius: 6px;
     background: rgba(124, 58, 237, 0.08);
-    border: 1px solid rgba(124, 58, 237, 0.18);
+    border: 1px solid rgba(124, 58, 237, 0.22);
     cursor: pointer;
     transition: background 0.15s;
 }
 
 .Streams_chat_bubble .Media_card_preview:hover {
-    background: rgba(124, 58, 237, 0.15);
+    background: rgba(124, 58, 237, 0.16);
 }
 
 .Streams_chat_bubble .Media_card_preview_type {
@@ -76,7 +201,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.1em;
-    opacity: 0.5;
+    opacity: 0.55;
     white-space: nowrap;
 }
 
@@ -89,81 +214,117 @@
     white-space: nowrap;
 }
 
-/* ── + menu items ─────────────────────────────────────────────────────────── */
-/* Emojis are now passed via addMenuItem({ emoji: ... }) and rendered in the
-   icon slot, so they line up with the real image icons of the other addons. */
-
-.Streams_chat_addon .Streams_chat_addon_icon {
+.Media_card_chat_preview {
     display: flex;
     align-items: center;
-    justify-content: center;
-}
-.Streams_chat_addon .Streams_chat_addon_emoji {
-    font-size: 20px;   /* match the rendered width of .Streams_chat_addon_icon img */
-    line-height: 1;
-}
-
-/* ── AI card previews in Streams/chat ──────────────────────────────────── */
-
-.Media_card_chat_preview {
-    display:        flex;
-    align-items:    center;
-    gap:            8px;
-    padding:        8px 10px;
-    background:     rgba(59,130,246,0.08);
-    border:         1px solid rgba(59,130,246,0.25);
-    border-radius:  8px;
-    cursor:         pointer;
-    margin:         4px 0;
-    transition:     background 0.15s;
+    gap: 8px;
+    padding: 8px 10px;
+    margin: 4px 0;
+    background: var(--Media-accent-bg);
+    border: 1px solid var(--Media-accent-border);
+    border-radius: 8px;
+    color: inherit;
+    cursor: pointer;
+    transition: background 0.15s;
 }
 .Media_card_chat_preview:hover {
-    background:     rgba(59,130,246,0.16);
+    background: var(--Media-accent-border);
 }
 .Media_card_chat_thumb {
-    width:          36px;
-    height:         36px;
-    object-fit:     cover;
-    border-radius:  4px;
-    flex-shrink:    0;
+    width: 36px;
+    height: 36px;
+    object-fit: cover;
+    border-radius: 4px;
+    flex-shrink: 0;
 }
-.Media_card_chat_icon   { font-size: 18px; flex-shrink: 0; }
-.Media_card_chat_type   { font-size: 11px; color: #64748b; text-transform: uppercase;
-                          letter-spacing: 0.05em; flex-shrink: 0; }
-.Media_card_chat_summary { flex: 1; font-size: 13px; color: #e2e8f0;
-                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.Media_card_chat_icon { font-size: 18px; flex-shrink: 0; }
+.Media_card_chat_type {
+    flex-shrink: 0;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--Media-muted);
+}
+.Media_card_chat_summary {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    color: inherit;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .Media_card_chat_replay {
-    flex-shrink:    0;
-    padding:        3px 10px;
-    font-size:      12px;
-    background:     #3b82f6;
-    color:          #fff;
-    border:         none;
-    border-radius:  5px;
-    cursor:         pointer;
+    flex-shrink: 0;
+    padding: 4px 11px;
+    font-size: 12px;
+    background: #2563eb;
+    color: #fff;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
 }
-.Media_card_chat_replay:hover { background: #2563eb; }
+.Media_card_chat_replay:hover { background: #1d4ed8; }
 
-/* Mode toggle buttons */
+/* Chart previews */
+.Streams_chat_bubble .Media_chart_preview {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+    cursor: pointer;
+    transition: background 0.15s;
+}
+.Streams_chat_bubble .Media_chart_preview:hover {
+    background: rgba(16, 185, 129, 0.16);
+}
+.Streams_chat_bubble .Media_chart_preview_type {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    opacity: 0.55;
+    white-space: nowrap;
+}
+.Streams_chat_bubble .Media_chart_preview_title {
+    font-size: 13px;
+    font-weight: 600;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.Streams_chat_bubble .Media_chart_preview_spark {
+    width: 48px;
+    height: 24px;
+    flex-shrink: 0;
+    opacity: 0.6;
+}
+
+/* ── Presentation mode toggle buttons ────────────────────────────────────── */
+
 .Media_presentation_commands_modes {
-    display:    flex;
-    gap:        6px;
-    padding:    6px 8px;
-    border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--Media-divider);
 }
 .Media_presentation_commands_mode_btn {
-    flex:           1;
-    padding:        5px 8px;
-    font-size:      11px;
-    border:         1px solid rgba(255,255,255,0.2);
-    border-radius:  5px;
-    background:     rgba(255,255,255,0.04);
-    color:          #64748b;
-    cursor:         pointer;
-    transition:     all 0.15s;
+    flex: 1;
+    padding: 5px 8px;
+    font-size: 11px;
+    border: 1px solid var(--Media-field-border);
+    border-radius: 5px;
+    background: var(--Media-field-bg);
+    color: var(--Media-muted);
+    cursor: pointer;
+    transition: all 0.15s;
 }
 .Media_presentation_commands_mode_btn.active {
-    background: rgba(59,130,246,0.2);
-    border-color: rgba(59,130,246,0.5);
-    color: #93c5fd;
+    background: var(--Media-accent-bg);
+    border-color: var(--Media-accent-border);
+    color: var(--Media-accent);
 }

@@ -319,7 +319,7 @@
                             });
                         }
 
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
+                        if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
                             tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
                                 turnScreensharingOn();
                             });
@@ -406,7 +406,7 @@
 
                         }
 
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
+                        if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
                             tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
                                 turnScreensharingOn();
                             })
@@ -446,7 +446,7 @@
 
                         }
 
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
+                        if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
                             tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
                                 turnScreensharingOn();
                             });

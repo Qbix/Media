@@ -290,6 +290,13 @@ WebRTC.listen = function () {
                     return;
                 }
 
+                // A room in limited mode cannot run without limits; turning them off applies when it restarts.
+                for (let i in WebRTC.roomsWithLimits) {
+                    if (WebRTC.roomsWithLimits[i].id == roomId && require('./WebRTC/limitedAtomic').get(WebRTC.roomsWithLimits[i])) {
+                        return;
+                    }
+                }
+
                 let limitsManager = require('./WebRTC/limitsManager')(socket, io);
 
                 if(action == 'on') {
@@ -331,13 +338,21 @@ WebRTC.listen = function () {
                 if(!WebRTC.rooms[roomId]) {
                     return;
                 }
+                var liveLimits = limits;
                 for (let i in WebRTC.roomsWithLimits) {
-                    if(WebRTC.roomsWithLimits[i].id == roomId) {
-                        WebRTC.roomsWithLimits[i].limits = {
-                            audio: limits.audio,
-                            video: limits.video,
+                    let room = WebRTC.roomsWithLimits[i];
+                    if(room.id == roomId) {
+                        // A room in limited mode keeps its slot counts until it restarts: its allocator
+                        // suspends every grant when they change. Time settings apply immediately.
+                        let inLimitedMode = !!require('./WebRTC/limitedAtomic').get(room);
+                        room.limits = liveLimits = {
+                            active: true,
+                            audio: inLimitedMode ? room.limits.audio : limits.audio,
+                            video: inLimitedMode ? room.limits.video : limits.video,
+                            screen: inLimitedMode ? room.limits.screen : limits.screen,
                             minimalTimeOfUsingSlot: limits.minimalTimeOfUsingSlot,
-                            timeBeforeForceUserToDisconnect: limits.timeBeforeForceUserToDisconnect
+                            timeBeforeForceUserToDisconnect: limits.timeBeforeForceUserToDisconnect,
+                            timeLimits: true //always on, see timeLimitsOn() in WebRTC/limitsManager.js
                         };
                         break;
                     }
@@ -346,7 +361,7 @@ WebRTC.listen = function () {
                 for (let userId in WebRTC.rooms[roomId]) {
                     for (let client in WebRTC.rooms[roomId][userId]) {
                         if (Object.prototype.hasOwnProperty.call(WebRTC.rooms[roomId][userId], client)) {
-                            WebRTC.rooms[roomId][userId][client].emit('Media/webrtc/limitsUpdated', limits);
+                            WebRTC.rooms[roomId][userId][client].emit('Media/webrtc/limitsUpdated', liveLimits);
                         }
                     }
                 }

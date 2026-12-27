@@ -118,12 +118,12 @@
                     }));
                 }
 
-                /* settingsNavigationInner.appendChild(createNavitem({
+                settingsNavigationInner.appendChild(createNavitem({
                     key: 'limits',
-                    text: 'Time limits',
+                    text: 'Limits',
                     icon: 'timerIcon',
                     className: 'settings-item-limits'
-                })); */
+                }));
 
                 let settingsParamsContainer = tool.settingsParams = document.createElement('DIV');
                 settingsParamsContainer.className = 'settings-params';

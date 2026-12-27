@@ -219,10 +219,12 @@
 			return WebRTCHelper.getMediaStream(constrains);
 		}
 
+		//"ideal" picks the closest mode the camera has (e.g. 1280x960 or 960x540) instead of failing
+		//and falling back to the browser default of 640x480
 		var hdVideoConstraints = Object.assign(
 			{},
 			constrains.video === true ? {} : constrains.video,
-			{ width: { exact: 1280 }, height: { exact: 720 } }
+			{ width: { ideal: 1280 }, height: { ideal: 720 } }
 		);
 
 		return WebRTCHelper.getMediaStream(Object.assign({}, constrains, { video: hdVideoConstraints }))
