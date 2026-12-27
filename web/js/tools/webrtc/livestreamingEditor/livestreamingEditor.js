@@ -815,38 +815,126 @@
                     }
 
 
+                    /**
+                     * Highlights the source under the mouse in the preview and selects it on click.
+                     * Runs once per editor (listeners are bound to the preview box of the dialog that is active at that moment);
+                     * returns { update } to rebuild the list of hoverable sources.
+                     */
                     function initHoveringTool() {
                         if(_hoveringElementToolInstance) {
-                            return;
+                            return _hoveringElementToolInstance;
+                        }
+                        if(!activeDialog || !activeDialog.previewBoxParent) {
+                            return null;
                         }
                         log('initHoveringTool');
 
-                        var hoveredOverRect;
-                        var _sourcesList, _selectedSource, allParticipantsListItem, allParticipantsGroupInstance, previewBoxRect, timesBigger;
+                        var previewBoxParent = activeDialog.previewBoxParent;
+                        var previewBoxEl = activeDialog.previewBoxEl;
+                        var _sourcesList = [];
+                        var _selectedSource = null;
+                        var hoveredItem = null; // { listItem, rect } under the mouse
+
+                        function isFiniteNumber(value) {
+                            return typeof value === 'number' && isFinite(value);
+                        }
+
+                        // canvas pixels per preview (screen) pixel; null while the canvas has no size (hidden, not laid out yet)
+                        function getPreviewScale() {
+                            if(!_streamingCanvas) return null;
+                            let canvasSize = tool.canvasComposer.videoComposer.getCanvasSize();
+                            let previewSize = _streamingCanvas.getBoundingClientRect();
+                            if(!canvasSize || !previewSize) return null;
+                            let canvasPerimeter = (canvasSize.width + canvasSize.height) * 2;
+                            let previewPerimeter = (previewSize.width + previewSize.height) * 2;
+                            if(!isFiniteNumber(canvasPerimeter) || !isFiniteNumber(previewPerimeter) || canvasPerimeter <= 0 || previewPerimeter <= 0) {
+                                return null;
+                            }
+                            return { factor: canvasPerimeter / previewPerimeter, canvasRect: previewSize };
+                        }
+
+                        // a rect value as a number, or null. Rects differ: SceneItem/group rects have x/y/width/height getters
+                        // over _x/_y/_width/_height, participant tiles get a DOMRect or a plain layout rect (no _-fields)
+                        function rectValue(rect, name) {
+                            let value = rect[name];
+                            if(value == null) value = rect['_' + name];
+                            if(typeof value === 'string' && value.trim() !== '') value = parseFloat(value);
+                            return isFiniteNumber(value) ? value : null;
+                        }
+
+                        // rect of a scene item in preview pixels (relative to the canvas); null if the item is not placed
+                        // yet (null coordinates), has no area, or anything is not a finite number
+                        function toPreviewRect(rect, factor) {
+                            if(!rect) return null;
+                            let x = rectValue(rect, 'x'), y = rectValue(rect, 'y'), width = rectValue(rect, 'width'), height = rectValue(rect, 'height');
+                            if(!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(width) || !isFiniteNumber(height)) return null;
+                            if(width <= 0 || height <= 0) return null;
+                            let previewRect = { left: x / factor, top: y / factor, width: width / factor, height: height / factor };
+                            previewRect.right = previewRect.left + previewRect.width;
+                            previewRect.bottom = previewRect.top + previewRect.height;
+                            for(let key in previewRect) {
+                                if(!isFiniteNumber(previewRect[key])) return null;
+                            }
+                            return previewRect;
+                        }
+
+                        function isVisualListItem(listItem) {
+                            return listItem != null && listItem.listType != 'audio' && !listItem.isOverlay && listItem.sceneItemInstance != null;
+                        }
+
+                        function isResizingOrMoving() {
+                            return _sourcesList.some(function (listItem) {
+                                let state = listItem && listItem.resizingElementTool && listItem.resizingElementTool.state;
+                                return state != null && (state.isResizing || state.isMoving || state.appliedRecently);
+                            });
+                        }
+
+                        function hideHovering() {
+                            hoveredItem = null;
+                            if(_hoveringElement) _hoveringElement.style.boxShadow = 'none';
+                        }
+
+                        function showHovering(previewRect) {
+                            if(!_hoveringElement) return;
+                            // the hovering element is positioned inside previewBoxEl, the canvas may be offset in it
+                            let offsetLeft = _streamingCanvas && isFiniteNumber(_streamingCanvas.offsetLeft) ? _streamingCanvas.offsetLeft : 0;
+                            let offsetTop = _streamingCanvas && isFiniteNumber(_streamingCanvas.offsetTop) ? _streamingCanvas.offsetTop : 0;
+                            _hoveringElement.style.width = previewRect.width + 'px';
+                            _hoveringElement.style.height = previewRect.height + 'px';
+                            _hoveringElement.style.top = (offsetTop + previewRect.top) + 'px';
+                            _hoveringElement.style.left = (offsetLeft + previewRect.left) + 'px';
+                            _hoveringElement.style.boxShadow = 'inset 0px 0px 0px 1px skyblue';
+                        }
 
                         function onSceneChangeHandler() {
-                            if(!_activeScene) {
+                            _sourcesList = [];
+                            if(!_activeScene || !_activeScene.sourcesInterface) {
+                                _selectedSource = null;
+                                hideHovering();
                                 return;
                             }
-                            _selectedSource = _activeScene.sourcesInterface.getSelectedSource();
-                            let regularSources = _activeScene.sourcesInterface.getSourcesList();
-                            let webrtcSources = _activeScene.sourcesInterface.getWebrtcGroupListItems()
-                            let overlaySources = _activeScene.sourcesInterface.overlaySources.overlaySourcesList;
-                            _sourcesList = [...regularSources, ...webrtcSources, ...overlaySources]
+                            let sourcesInterface = _activeScene.sourcesInterface;
+                            _selectedSource = sourcesInterface.getSelectedSource();
+                            let regularSources = sourcesInterface.getSourcesList() || [];
+                            let overlaySources = (sourcesInterface.overlaySources && sourcesInterface.overlaySources.overlaySourcesList) || [];
 
-                            previewBoxRect = activeDialog.previewBoxEl.getBoundingClientRect();
-                            var canvasSize = tool.canvasComposer.videoComposer.getCanvasSize();
-                            var prmtr1 = canvasSize.width * 2 + canvasSize.height * 2
-                            var realcanvasSize = _streamingCanvas.getBoundingClientRect();
-                            var prmtr2 = realcanvasSize.width * 2 + realcanvasSize.height * 2
-                            timesBigger = prmtr1 >= prmtr2 ? prmtr1 / prmtr2 : prmtr2 / prmtr1;
+                            for(let item of regularSources) {
+                                if(item.listType == 'allParticipants') {
+                                    _sourcesList.push(...(item.participantsList || []));
+                                } else {
+                                    _sourcesList.push(item);
+                                }
+                            }
+                            _sourcesList.push(...overlaySources);
+
+                            // the hovered source may have been removed
+                            if(hoveredItem && _sourcesList.indexOf(hoveredItem.listItem) == -1) hideHovering();
                         }
                         onSceneChangeHandler();
 
                         function handleScenesEvents (scene) {
                             scene.sourcesInterface.on('sourceSelected', function (source) {
                                 log('sourceSelected', source, scene.sourcesInterface.getSelectedSource())
-                                _selectedSource = source;
                                 onSceneChangeHandler();
                             })
 
@@ -869,134 +957,88 @@
                             handleScenesEvents(scene);
                         });
 
-                        activeDialog.previewBoxParent.addEventListener('mousemove', function (e) {
+                        // the topmost source under the mouse (the list goes from top to bottom); when the mouse is over the
+                        // selected source, only smaller sources above/inside it are hovered, so they still can be picked
+                        function findHoveredItem(x, y, factor) {
+                            let hits = [];
+                            for(let listItem of _sourcesList) {
+                                if(!isVisualListItem(listItem)) continue;
+                                let rect = listItem.sceneItemInstance.rect;
+                                let previewRect = toPreviewRect(rect, factor);
+                                if(!previewRect) continue;
+                                if(x >= previewRect.left && x <= previewRect.right && y >= previewRect.top && y <= previewRect.bottom) {
+                                    hits.push({ listItem: listItem, rect: rect, previewRect: previewRect, area: previewRect.width * previewRect.height });
+                                }
+                            }
+                            let selectedHit = hits.filter(function (hit) { return hit.listItem == _selectedSource; })[0];
+                            for(let hit of hits) {
+                                if(hit === selectedHit) continue;
+                                if(selectedHit && hit.area > selectedHit.area) continue;
+                                return hit;
+                            }
+                            return null;
+                        }
+
+                        previewBoxParent.addEventListener('mousemove', function (e) {
                             if(_sourcesList.length == 0) {
+                                hideHovering();
                                 return;
                             }
-                            let x = e.clientX - previewBoxRect.x;
-                            let y = e.clientY - previewBoxRect.y;
-        
-                            let isResizingOrMoving = false;
-                            let res = '';
-                            for (let s in _sourcesList) {
-                                if(_sourcesList[s].listType == 'audio') continue;
-                                if (_sourcesList[s].resizingElementTool.state.isResizing || _sourcesList[s].resizingElementTool.state.isMoving || _sourcesList[s].resizingElementTool.state.appliedRecently) {
-                                    isResizingOrMoving = true;
-                                    if (_sourcesList[s].resizingElementTool.state.isResizing) {
-                                        res += '1'
-                                    }
-                                    if (_sourcesList[s].resizingElementTool.state.isMoving) {
-                                        res += '2'
-                                    }
-                                    if (_sourcesList[s].resizingElementTool.state.appliedRecently) {
-                                        res += '3'
-                                    }
-                                }
-                            }
-
-                            if (isResizingOrMoving) {
-                                _hoveringElement.style.boxShadow = 'none';
-                                hoveredOverRect = null;
+                            if (isResizingOrMoving()) {
+                                hideHovering();
                                 return;
                             }
-        
-                            let selectedSourceRect = null;
-                            let preselected = false;
-                            let i = 0, len = _sourcesList.length;
-                            while (i < len) {
-                                let sourceItem = _sourcesList[i];
-
-                                if(sourceItem.listType == 'audio' || sourceItem.isOverlay) {
-                                    i++;
-                                    continue;
-                                }
-                                let rect = _sourcesList[i].sceneItemInstance.rect;
-                                let rectLeft = rect._x / timesBigger;
-                                let rectRight = (rect._x + rect._width) / timesBigger;
-                                let rectTop = rect._y / timesBigger;
-                                let rectBottom = (rect._y + rect._height) / timesBigger;
-                                let rectWidth = rect._width / timesBigger;
-                                let rectHeight = rect._height / timesBigger;
-        
-                                if (x >= rectLeft && x <= rectRight
-                                    && y >= rectTop && y <= rectBottom) {
-                                    if (sourceItem == _selectedSource) {
-                                        selectedSourceRect = rect;
-                                        i++;
-                                        continue;
-                                    }
-                                    if (selectedSourceRect != null && rect._width * rect._height > selectedSourceRect._width * selectedSourceRect._height) {
-                                        i++;
-                                        continue;
-                                    }
-                                    hoveredOverRect = rect;
-                                    _hoveringElement.style.width = rectWidth + 'px';
-                                    _hoveringElement.style.height = rectHeight + 'px';
-                                    _hoveringElement.style.top = rectTop + 'px';
-                                    _hoveringElement.style.left = rectLeft + 'px';
-                                    _hoveringElement.style.boxShadow = 'inset 0px 0px 0px 1px skyblue';
-                                    preselected = true;
-                                    break;
-                                }
-                                i++;
+                            // measured on every move: the preview changes its size with the dialog, orientation, etc.
+                            let scale = getPreviewScale();
+                            if(!scale) {
+                                hideHovering();
+                                return;
+                            }
+                            let x = e.clientX - scale.canvasRect.left;
+                            let y = e.clientY - scale.canvasRect.top;
+                            if(!isFiniteNumber(x) || !isFiniteNumber(y)) {
+                                hideHovering();
+                                return;
                             }
 
-                            if (!preselected) {
-                                _hoveringElement.style.boxShadow = 'none';
-                                hoveredOverRect = null;
+                            let hit = findHoveredItem(x, y, scale.factor);
+                            if(!hit) {
+                                hideHovering();
+                                return;
                             }
+                            hoveredItem = { listItem: hit.listItem, rect: hit.rect };
+                            showHovering(hit.previewRect);
                         });
         
-                        activeDialog.previewBoxParent.addEventListener('mouseleave', function (e) {
-                            if(_sourcesList.length == 0) {
-                                return;
-                            }
-                            _hoveringElement.style.boxShadow = 'none';
-                            hoveredOverRect = null;
+                        previewBoxParent.addEventListener('mouseleave', function (e) {
+                            hideHovering();
                         });
         
-                        activeDialog.previewBoxParent.addEventListener('click', function (e) {
-                            if(_sourcesList.length == 0) {
+                        previewBoxParent.addEventListener('click', function (e) {
+                            if(_sourcesList.length == 0 || !_activeScene) {
                                 return;
                             }
-                            if (hoveredOverRect != null) {
-                                //if (_resizingElementTool.state.appliedRecently) return;
-                                let i = 0, len = _sourcesList.length;
-                                while (i < len) {
-                                    let sourceListItem = _sourcesList[i];
-                                    let sceneItemInstance = _sourcesList[i].sceneItemInstance;
-                                    if (sourceListItem.listType == 'audio') {
-                                        i++;
-                                        continue;
-                                    }
-                                    if (sceneItemInstance.rect == hoveredOverRect) {
-                                        _activeScene.sourcesInterface.selectSource(sourceListItem);
-                                        _hoveringElement.style.boxShadow = 'none';
+                            if (hoveredItem != null) {
+                                let listItem = hoveredItem.listItem;
+                                // still in the list and still the same rect (the source could be removed/replaced meanwhile)
+                                if (_sourcesList.indexOf(listItem) != -1 && isVisualListItem(listItem) && listItem.sceneItemInstance.rect == hoveredItem.rect) {
+                                    _activeScene.sourcesInterface.selectSource(listItem);
+                                }
+                                hideHovering();
+                            } else if (e.target && e.target.classList && e.target.classList.contains('le-canvas-preview-resizing')) {
+                                for(let listItem of _sourcesList) {
+                                    if(!listItem || listItem.listType == 'audio') continue;
+                                    if (listItem.resizingElement == e.target) {
+                                        _activeScene.sourcesInterface.selectSource(listItem);
                                         break;
                                     }
-                                    i++;
-                                }
-        
-                            } else if (e.target && e.target.classList.contains('le-canvas-preview-resizing')) {
-                                //log('DESELECT')
-        
-                                let i = 0, len = _sourcesList.length;
-                                while (i < len) {
-                                    if(_sourcesList[i].listType == 'audio') {
-                                        i++;
-                                        continue;
-                                    }
-                                    if (_sourcesList[i].resizingElement == e.target) {
-                                        _activeScene.sourcesInterface.selectSource(_sourcesList[i]);
-                                        //_hoveringElement.style.boxShadow = 'none';
-                                        break;
-                                    }
-                                    i++;
                                 }
                             }
-        
-        
                         });
+
+                        return {
+                            update: onSceneChangeHandler
+                        };
                     }
 
                     var addNewScenePopup = (function () {
@@ -1720,11 +1762,11 @@
                     });
 
                     function ParticipantsList(groupSceneItem){
-                        var _participantsList = [];
                         var _participantsContainerEl = null;
                         var _participantsListEl = null;
                         var _allParticipantsItemEl = null;
-                        var _allParticipantsListInstance = {
+                        var _state = {
+                            participantsList: [],
                             listItemEl: null,
                             listType: 'allParticipants',
                             sceneItemInstance: groupSceneItem,
@@ -1754,7 +1796,7 @@
                                 let usersIntems = listItemInstance.groupSceneitem.getUsersSceneItems(listItemInstance.webrtcUserInstance);
                                 let mainItem;
                                 for(let item of usersIntems) {
-                                    if(item.source == listItemInstance.webrtcUserInstance.sources.audio || item.source == listItemInstance.webrtcUserInstance.sources.camera) {
+                                    if(item.source == listItemInstance.webrtcUserInstance.sources.audio || item.source == listItemInstance.webrtcUserInstance.sources.camera || item.source == listItemInstance.webrtcUserInstance.sources.screen) {
                                         mainItem = item;
                                     }
                                 }
@@ -1822,9 +1864,9 @@
 
                                 this.webrtcUserInstance.eventDispatcher.off('paramChanged', this.onUserParamChanged);
                                 if (this.itemEl.parentNode != null) this.itemEl.parentNode.removeChild(this.itemEl);
-                                for (let e = _participantsList.length - 1; e >= 0; e--) {
-                                    if (_participantsList[e] == this) {
-                                        _participantsList.splice(e, 1);
+                                for (let e = _state.participantsList.length - 1; e >= 0; e--) {
+                                    if (_state.participantsList[e] == this) {
+                                        _state.participantsList.splice(e, 1);
                                         break;
                                     }
                                 }
@@ -1832,7 +1874,7 @@
                             };
                         }
 
-                        var sourceResizingEl = _allParticipantsListInstance.resizingElement = document.createElement('DIV');
+                        var sourceResizingEl = _state.resizingElement = document.createElement('DIV');
                         sourceResizingEl.className = 'live-editor-canvas-preview-resizing';
                         //activeDialog.previewBoxEl.appendChild(sourceResizingEl);
 
@@ -1857,21 +1899,21 @@
                             ),
                             {},
                             function () {
-                                _allParticipantsListInstance.resizingElementTool = this;
+                                _state.resizingElementTool = this;
                             }
                         );
 
                         _participantsContainerEl = document.createElement('DIV');
                         _participantsContainerEl.className = 'live-editor-participants-list-con';
 
-                        _allParticipantsListInstance.itemEl = _participantsContainerEl;
+                        _state.itemEl = _participantsContainerEl;
 
                         let participantTitleCon = _allParticipantsItemEl = document.createElement('DIV');
                         participantTitleCon.className = 'live-editor-participants-list-title-con';
                         _participantsContainerEl.appendChild(participantTitleCon);
 
                         participantTitleCon.addEventListener('click', function(){
-                            selectSource(_allParticipantsListInstance);
+                            selectSource(_state);
                         });
 
                         let participantTitle = document.createElement('DIV');
@@ -1975,16 +2017,16 @@
                             });
 
                             _scene.sceneInstance.eventDispatcher.on('webrtcLayoutUpdated', function (source) {
-                                for(let i in _participantsList) {
-                                    updateParticipantItem(_participantsList[i]);
+                                for(let i in _state.participantsList) {
+                                    updateParticipantItem(_state.participantsList[i]);
                                 }
 
                                 updateSourceControlPanelButtons();
                             })
 
                             _scene.sceneInstance.eventDispatcher.on('webrtcLayoutUpdated', function (source) {
-                                for(let i in _participantsList) {
-                                    updateParticipantItem(_participantsList[i]);
+                                for(let i in _state.participantsList) {
+                                    updateParticipantItem(_state.participantsList[i]);
                                 }
 
                                 updateSourceControlPanelButtons();
@@ -2003,24 +2045,24 @@
                             log('ParticipantsList: refreshList');
                             if (fromScratch) {
                                 if (_participantsListEl) _participantsListEl.innerHTML = '';
-                                _participantsList = [];
+                                _state.participantsList = [];
                             }
 
                             //list items are matched by WebRTCUser, not by participant/sid (both can change on reconnect)
                             for (let [key, webrtcUser] of groupSceneItem.source.webrtcUsers) {
-                                if(_participantsList.findIndex(function (p) { 
+                                if(_state.participantsList.findIndex(function (p) { 
                                     return p.webrtcUserInstance == webrtcUser;
                                 }) != -1) continue;
                                 
                                 let listInstance = addParticipantItem(webrtcUser);
-                                _participantsList.push(listInstance);
+                                _state.participantsList.push(listInstance);
                                 updateParticipantItem(listInstance);
                             }
 
                             //remvoe offline/disconnected users
-                            for (let i = _participantsList.length - 1; i >= 0; i--) {
-                                if(groupSceneItem.source.webrtcUsers.get(_participantsList[i].webrtcUserInstance.id) != _participantsList[i].webrtcUserInstance) {
-                                    _participantsList[i].remove()
+                            for (let i = _state.participantsList.length - 1; i >= 0; i--) {
+                                if(groupSceneItem.source.webrtcUsers.get(_state.participantsList[i].webrtcUserInstance.id) != _state.participantsList[i].webrtcUserInstance) {
+                                    _state.participantsList[i].remove()
                                 }
                             }
                         }
@@ -2184,7 +2226,7 @@
                             listItemInstance.screenIconEl = screenBtnIcon;
 
                             visibilityBtnCon.addEventListener('click', function(){
-                                let sourceInstance = _allParticipantsListInstance.sourceInstance;
+                                let sourceInstance = _state.sourceInstance;
                                 if(sourceInstance != null) {
                                     listItemInstance.toggleVisibility();
                                 } else {
@@ -2246,8 +2288,8 @@
 
                         function removeParticipantItem(participant) {
                             log('ParticipantsList: removeParticipantItem', participant);
-                            log('ParticipantsList: removeParticipantItem: _participantsList', _participantsList);
-                            var item = _participantsList.filter(function (listItem) {
+                            log('ParticipantsList: removeParticipantItem: _participantsList', _state.participantsList);
+                            var item = _state.participantsList.filter(function (listItem) {
                                 log('listItem', listItem.participantInstance)
                                 return listItem.participantInstance == participant;
                             })[0];
@@ -2263,7 +2305,7 @@
                             if(participantOrListItem.constructor.name == 'ListItem') {
                                 item = participantOrListItem;
                             } else {
-                                item = _participantsList.filter(function (listItem) {
+                                item = _state.participantsList.filter(function (listItem) {
                                     return listItem.participantInstance == participantOrListItem;
                                 })[0];
                             }
@@ -2287,11 +2329,11 @@
                         function updateLocalControlsButtonsState() {
                             //log('updateLocalControlsButtonsState');
     
-                            for(let i in _participantsList) {
-                                if (!_participantsList[i].participantInstance.isLocal) continue;
-                                if(!_participantsList[i].videoIconEl || !_participantsList[i].audioIconEl) continue;
+                            for(let i in _state.participantsList) {
+                                if (!_state.participantsList[i].participantInstance.isLocal) continue;
+                                if(!_state.participantsList[i].videoIconEl || !_state.participantsList[i].audioIconEl) continue;
 
-                                let listItemInstance = _participantsList[i];
+                                let listItemInstance = _state.participantsList[i];
                                 var localParticipant = tool.webrtcSignalingLib.localParticipant();
 
                                 if (!localParticipant.localMediaControlsState.camera || _webrtcUserInterface.getOptions().audioOnlyMode) {
@@ -2315,8 +2357,8 @@
                         function updateRemoteParticipantControlsButtonsState() {
                             log('updateRemoteParticipantControlsButtonsState');
     
-                            for(let i in _participantsList) {
-                                updateParticipantItem(_participantsList[i]);
+                            for(let i in _state.participantsList) {
+                                updateParticipantItem(_state.participantsList[i]);
                             }
                         }
 
@@ -2330,12 +2372,12 @@
                         }
                         function getWebrtcGroupInstance() {
                             log('ParticipantsList: getListContainer');
-                            return _allParticipantsListInstance.sourceInstance;
+                            return _state.sourceInstance;
                         }
 
                         function getWebrtcGroupListItem() {
                             log('ParticipantsList: getWebrtcGroupListItem');
-                            return _allParticipantsListInstance;
+                            return _state;
                         }
 
                         return {
