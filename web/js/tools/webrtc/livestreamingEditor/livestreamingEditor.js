@@ -832,7 +832,6 @@
                         var previewBoxParent = activeDialog.previewBoxParent;
                         var previewBoxEl = activeDialog.previewBoxEl;
                         var _sourcesList = [];
-                        var _selectedSource = null;
                         var hoveredItem = null; // { listItem, rect } under the mouse
 
                         function isFiniteNumber(value) {
@@ -909,12 +908,10 @@
                         function onSceneChangeHandler() {
                             _sourcesList = [];
                             if(!_activeScene || !_activeScene.sourcesInterface) {
-                                _selectedSource = null;
                                 hideHovering();
                                 return;
                             }
                             let sourcesInterface = _activeScene.sourcesInterface;
-                            _selectedSource = sourcesInterface.getSelectedSource();
                             let regularSources = sourcesInterface.getSourcesList() || [];
                             let overlaySources = (sourcesInterface.overlaySources && sourcesInterface.overlaySources.overlaySourcesList) || [];
 
@@ -970,7 +967,9 @@
                                     hits.push({ listItem: listItem, rect: rect, previewRect: previewRect, area: previewRect.width * previewRect.height });
                                 }
                             }
-                            let selectedHit = hits.filter(function (hit) { return hit.listItem == _selectedSource; })[0];
+                            // read on every move, not cached: the selection can be cleared without an event
+                            let selectedSource = _activeScene && _activeScene.sourcesInterface ? _activeScene.sourcesInterface.getSelectedSource() : null;
+                            let selectedHit = selectedSource ? hits.filter(function (hit) { return hit.listItem == selectedSource; })[0] : null;
                             for(let hit of hits) {
                                 if(hit === selectedHit) continue;
                                 if(selectedHit && hit.area > selectedHit.area) continue;
@@ -1792,16 +1791,37 @@
                                 get() { return this.getUsersMainItem(); }
                             });
                             this.sceneItems = {};
+                            // the participant's main tile (its resizing element and control bar are shown over it):
+                            // camera, else avatar (audio source), else screen share; a tile that is fading out
+                            // (state 'exiting') only if there is nothing else
                             this.getUsersMainItem = function () {
-                                let usersIntems = listItemInstance.groupSceneitem.getUsersSceneItems(listItemInstance.webrtcUserInstance);
-                                let mainItem;
-                                for(let item of usersIntems) {
-                                    if(item.source == listItemInstance.webrtcUserInstance.sources.audio || item.source == listItemInstance.webrtcUserInstance.sources.camera || item.source == listItemInstance.webrtcUserInstance.sources.screen) {
+                                let webrtcUser = listItemInstance.webrtcUserInstance;
+                                let usersItems = listItemInstance.groupSceneitem.getUsersSceneItems(webrtcUser);
+                                let priority = [webrtcUser.sources.camera, webrtcUser.sources.audio, webrtcUser.sources.screen];
+                                let mainItem = null, mainItemRank = Infinity;
+                                for(let item of usersItems) {
+                                    let rank = priority.indexOf(item.source);
+                                    if (rank == -1) continue;
+                                    if (item.state === 'exiting') rank += priority.length;
+                                    if (rank < mainItemRank) {
                                         mainItem = item;
+                                        mainItemRank = rank;
                                     }
                                 }
 
                                 return mainItem;
+                            };
+
+                            // flip / name strap buttons in the corner of the resizing element (see webrtcParticipantOptions.createControlBar)
+                            this.controlBar = null;
+                            this.ensureControlBar = function () {
+                                if (!listItemInstance.resizingElement) return null;
+                                if (!listItemInstance.controlBar) {
+                                    if (!optionsColumn || !optionsColumn.webrtcParticipantOptions) return null; // editor is still being built
+                                    listItemInstance.controlBar = optionsColumn.webrtcParticipantOptions.createControlBar(webrtcUserInstance);
+                                }
+                                listItemInstance.controlBar.attachTo(listItemInstance.resizingElement);
+                                return listItemInstance.controlBar;
                             };
 
                             this.listType = 'mainParticipantVideo';
@@ -1863,6 +1883,10 @@
                                 log('ParticipantsList: ListItem: remove');
 
                                 this.webrtcUserInstance.eventDispatcher.off('paramChanged', this.onUserParamChanged);
+                                if (this.controlBar) {
+                                    this.controlBar.destroy();
+                                    this.controlBar = null;
+                                }
                                 if (this.itemEl.parentNode != null) this.itemEl.parentNode.removeChild(this.itemEl);
                                 for (let e = _state.participantsList.length - 1; e >= 0; e--) {
                                     if (_state.participantsList[e] == this) {
@@ -2282,6 +2306,7 @@
                                     listItemInstance.resizingElementTool = this;
                                 }
                             );
+                            listItemInstance.ensureControlBar();
 
                             return listItemInstance;
                         }
@@ -2889,6 +2914,8 @@
                             sourceItem.resizingElement.style.left = scaledLeft + 'px';
                             sourceItem.resizingElement.style.border = '1px solid red';
                             sourceItem.resizingElement.style.boxSizing = 'border-box';
+                            // participant tile: its control bar (created here if the editor was not ready when the item was added)
+                            if (sourceItem.ensureControlBar) sourceItem.ensureControlBar();
                             //hideResizingElement();
                         } else if(_selectedSource.sourceInstance.sourceType == 'group' && _selectedSource.sourceInstance.groupType == 'webrtc') {
                             var groupRect = _selectedSource.sceneItemInstance.rect;
@@ -3389,6 +3416,7 @@
                             e.stopPropagation();
                             deselctAll(_sceneSourcesColumnEl);
                             _selectedSource = null;
+                            _eventDispatcher.dispatch('sourceSelected', null); // nothing is selected now
                         }, false);
 
                         var sourcesColumnControl = document.createElement('DIV');
@@ -5139,6 +5167,213 @@
                         var _generatedDialogs = [];
 
                         /*
+                         * Actions shared by the options dialog and the participant's control bar (createControlBar).
+                         * Changes that are not WebRTCUser params (flip, timed name strap) are announced with
+                         * 'participantControlsChanged' on the WebRTCUser, so every control of this participant
+                         * (dialog, bars in all scenes) stays in sync.
+                         */
+                        var NAME_STRAP_TIMED_MS = 10000;
+                        var _timedNameStraps = new Map(); // WebRTCUser -> { startedAt, duration, timeoutId, onParamChanged }
+
+                        function notifyControlsChanged(webrtcUser, key) {
+                            webrtcUser.eventDispatcher.dispatch('participantControlsChanged', { key: key });
+                        }
+
+                        function isFlipped(webrtcUser) {
+                            var cameraSource = webrtcUser.sources.camera;
+                            return !!(cameraSource && cameraSource.params && cameraSource.params.flip);
+                        }
+
+                        function setFlip(webrtcUser, value) {
+                            var cameraSource = webrtcUser.sources.camera;
+                            if (!cameraSource || !cameraSource.params) return;
+                            value = !!value;
+                            if (!!cameraSource.params.flip === value) return;
+                            cameraSource.params.flip = value;
+                            notifyControlsChanged(webrtcUser, 'flip');
+                        }
+
+                        // 'off' | 'timed' (shown for NAME_STRAP_TIMED_MS, then hidden) | 'permanent'
+                        function getNameStrapState(webrtcUser) {
+                            if (!webrtcUser.params.showName) return 'off';
+                            return _timedNameStraps.has(webrtcUser) ? 'timed' : 'permanent';
+                        }
+
+                        function getNameStrapTimer(webrtcUser) {
+                            return _timedNameStraps.get(webrtcUser) || null;
+                        }
+
+                        function clearNameStrapTimer(webrtcUser) {
+                            var timer = _timedNameStraps.get(webrtcUser);
+                            if (!timer) return false;
+                            clearTimeout(timer.timeoutId);
+                            webrtcUser.eventDispatcher.off('paramChanged', timer.onParamChanged);
+                            _timedNameStraps.delete(webrtcUser);
+                            return true;
+                        }
+
+                        function showNameTemporarily(webrtcUser, duration) {
+                            clearNameStrapTimer(webrtcUser);
+                            var timer = { startedAt: performance.now(), duration: duration };
+                            timer.timeoutId = setTimeout(function () {
+                                if (_timedNameStraps.get(webrtcUser) !== timer) return;
+                                clearNameStrapTimer(webrtcUser);
+                                webrtcUser.setParam('showName', false);
+                                notifyControlsChanged(webrtcUser, 'nameStrap');
+                            }, duration);
+                            // hidden by something else meanwhile (checkbox, API): the timer is not needed anymore
+                            timer.onParamChanged = function (e) {
+                                if (e.key === 'showName' && !e.value && _timedNameStraps.get(webrtcUser) === timer) {
+                                    clearNameStrapTimer(webrtcUser);
+                                    notifyControlsChanged(webrtcUser, 'nameStrap');
+                                }
+                            };
+                            // registered before showName is set, so the listeners of that change already see 'timed'
+                            _timedNameStraps.set(webrtcUser, timer);
+                            webrtcUser.on('paramChanged', timer.onParamChanged);
+                            webrtcUser.setParam('showName', true);
+                            notifyControlsChanged(webrtcUser, 'nameStrap');
+                        }
+
+                        // show/hide the name without a time limit
+                        function setNameShown(webrtcUser, show) {
+                            var hadTimer = clearNameStrapTimer(webrtcUser);
+                            webrtcUser.setParam('showName', !!show);
+                            if (hadTimer) notifyControlsChanged(webrtcUser, 'nameStrap');
+                        }
+
+                        // name strap button: off -> shown for 10 s; clicked again while timed -> no time limit; shown -> off
+                        function toggleNameStrap(webrtcUser) {
+                            var state = getNameStrapState(webrtcUser);
+                            if (state == 'off') {
+                                showNameTemporarily(webrtcUser, NAME_STRAP_TIMED_MS);
+                            } else if (state == 'timed') {
+                                setNameShown(webrtcUser, true);
+                            } else {
+                                setNameShown(webrtcUser, false);
+                            }
+                        }
+
+                        /**
+                         * Bar of small buttons (flip, name strap) shown in the bottom right corner of the participant's
+                         * tile in the preview (appended to the ParticipantsList ListItem's resizing element).
+                         * When the full buttons do not fit into the tile, they are shown as square icons.
+                         * @param {Object} webrtcUser WebRTCUser of the participant
+                         * @return {Object} { element, attachTo(parentEl), updateLayout(), destroy() }
+                         */
+                        function createControlBar(webrtcUser) {
+                            var barEl = document.createElement('DIV');
+                            barEl.className = 'live-editor-participant-bar';
+
+                            function createButton(className, icon, text, title, onClick) {
+                                var button = document.createElement('DIV');
+                                button.className = 'live-editor-participant-bar-btn ' + className;
+                                button.title = title;
+                                var fill = document.createElement('DIV');
+                                fill.className = 'live-editor-participant-bar-btn-fill';
+                                button.appendChild(fill);
+                                var iconEl = document.createElement('DIV');
+                                iconEl.className = 'live-editor-participant-bar-btn-icon';
+                                iconEl.innerHTML = icon;
+                                button.appendChild(iconEl);
+                                var textEl = document.createElement('DIV');
+                                textEl.className = 'live-editor-participant-bar-btn-text';
+                                textEl.textContent = text;
+                                button.appendChild(textEl);
+                                button.addEventListener('click', function (e) {
+                                    e.stopPropagation(); // not a click on the tile (would select it again)
+                                    onClick();
+                                });
+                                barEl.appendChild(button);
+                                return { el: button, fill: fill };
+                            }
+
+                            var flipButton = createButton('live-editor-participant-bar-flip', tool.icons.flipHorizontal, 'Flip', 'Flip the camera', function () {
+                                setFlip(webrtcUser, !isFlipped(webrtcUser));
+                            });
+                            var nameButton = createButton('live-editor-participant-bar-name', tool.icons.nameStrap, 'Name', 'Show the name for 10 seconds; click again to keep it shown', function () {
+                                toggleNameStrap(webrtcUser);
+                            });
+
+                            // pressing a button must not start anything on the tile/preview below it
+                            ['mousedown', 'touchstart', 'pointerdown', 'dblclick'].forEach(function (type) {
+                                barEl.addEventListener(type, function (e) { e.stopPropagation(); });
+                            });
+
+                            function sync() {
+                                flipButton.el.classList.toggle('live-editor-participant-bar-btn-active', isFlipped(webrtcUser));
+                                flipButton.el.classList.toggle('live-editor-participant-bar-btn-disabled', !webrtcUser.sources.camera);
+
+                                var state = getNameStrapState(webrtcUser);
+                                nameButton.el.classList.toggle('live-editor-participant-bar-btn-active', state == 'permanent');
+                                var timer = state == 'timed' ? getNameStrapTimer(webrtcUser) : null;
+                                var fill = nameButton.fill;
+                                fill.classList.remove('live-editor-participant-bar-btn-fill-running');
+                                if (timer) {
+                                    // the fill shrinks during the time left; the negative delay keeps the bars of
+                                    // all scenes at the same point
+                                    var elapsed = Math.max(0, performance.now() - timer.startedAt);
+                                    fill.style.animationDuration = timer.duration + 'ms';
+                                    fill.style.animationDelay = (-elapsed) + 'ms';
+                                    void fill.offsetWidth; // restart the animation
+                                    fill.classList.add('live-editor-participant-bar-btn-fill-running');
+                                }
+                                nameButton.el.classList.toggle('live-editor-participant-bar-btn-timed', !!timer);
+                            }
+
+                            function onParamChanged(e) {
+                                if (e.key === 'showName') sync();
+                            }
+                            webrtcUser.on('paramChanged', onParamChanged);
+                            webrtcUser.on('participantControlsChanged', sync);
+                            sync();
+
+                            // full buttons if they fit into the tile, square icons otherwise
+                            function updateLayout() {
+                                var parent = barEl.parentElement;
+                                if (!parent) return;
+                                barEl.classList.remove('live-editor-participant-bar-compact');
+                                var style = getComputedStyle(barEl);
+                                var marginX = (parseFloat(style.right) || 0) * 2;
+                                var marginY = (parseFloat(style.bottom) || 0) * 2;
+                                if (barEl.offsetWidth + marginX > parent.clientWidth || barEl.offsetHeight + marginY > parent.clientHeight) {
+                                    barEl.classList.add('live-editor-participant-bar-compact');
+                                }
+                            }
+
+                            var resizeObserver = typeof ResizeObserver != 'undefined' ? new ResizeObserver(function () {
+                                updateLayout();
+                            }) : null;
+                            var observedEl = null;
+
+                            function attachTo(parentEl) {
+                                if (!parentEl) return;
+                                if (barEl.parentElement !== parentEl) parentEl.appendChild(barEl);
+                                if (resizeObserver && observedEl !== parentEl) {
+                                    if (observedEl) resizeObserver.unobserve(observedEl);
+                                    resizeObserver.observe(parentEl);
+                                    observedEl = parentEl;
+                                }
+                                updateLayout();
+                            }
+
+                            function destroy() {
+                                webrtcUser.eventDispatcher.off('paramChanged', onParamChanged);
+                                webrtcUser.eventDispatcher.off('participantControlsChanged', sync);
+                                if (resizeObserver) resizeObserver.disconnect();
+                                observedEl = null;
+                                if (barEl.parentElement) barEl.parentElement.removeChild(barEl);
+                            }
+
+                            return {
+                                element: barEl,
+                                attachTo: attachTo,
+                                updateLayout: updateLayout,
+                                destroy: destroy
+                            };
+                        }
+
+                        /*
                          * Options of one videoconference participant (_selectedSource is a ParticipantsList ListItem).
                          * - displayVideo / flip: settings of the participant's camera source (WebRTCUser.sources.camera)
                          * - showName / showBorder / name / caption / colors: WebRTCUser.params, shared by every scene
@@ -5265,6 +5500,7 @@
                             }
                             syncControls();
                             webrtcUser.on('paramChanged', syncControls);
+                            webrtcUser.on('participantControlsChanged', syncControls); // flip / name strap changed by the control bar
 
                             //camera source settings
                             function displayVideoHandler() {
@@ -5275,13 +5511,12 @@
                             containFit.addEventListener('change', displayVideoHandler);
 
                             showFlipped.addEventListener('change', function () {
-                                if (!cameraSource) return;
-                                cameraSource.params.flip = showFlipped.checked;
+                                setFlip(webrtcUser, showFlipped.checked);
                             });
 
                             //shared overlay settings
                             showName.addEventListener('change', function () {
-                                webrtcUser.setParam('showName', showName.checked);
+                                setNameShown(webrtcUser, showName.checked); // also cancels a timed name strap
                             });
                             showBorder.addEventListener('change', function () {
                                 webrtcUser.setParam('showBorder', showBorder.checked);
@@ -5584,7 +5819,11 @@
                         return {
                             hide: hideDialog,
                             show: showDialog,
-                            showParams: showParams
+                            showParams: showParams,
+                            createControlBar: createControlBar,
+                            setFlip: setFlip,
+                            setNameShown: setNameShown,
+                            toggleNameStrap: toggleNameStrap
                         }
                     }())
 

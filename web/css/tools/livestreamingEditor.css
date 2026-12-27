@@ -1647,6 +1647,92 @@
     position:absolute;
     z-index: 1000;
 }
+
+/*start: control bar of a participant's tile (flip, name strap), in the corner of its resizing element*/
+.live-editor-participant-bar {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    z-index: 2;
+    display: flex;
+    gap: 3px;
+    line-height: normal;
+    white-space: nowrap;
+    pointer-events: auto;
+}
+.live-editor-participant-bar-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    overflow: hidden;
+    border-radius: 4px;
+    background-color: rgba(20, 20, 20, 0.75);
+    color: #fff;
+    font-size: 11px;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.live-editor-participant-bar-btn:hover {
+    background-color: rgba(45, 45, 45, 0.9);
+}
+.live-editor-participant-bar-btn-disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+/*background fill: full when the effect is on; shrinks during the time left of a timed name strap*/
+.live-editor-participant-bar-btn-fill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #2f7de1;
+    transform: scaleX(0);
+    transform-origin: left center;
+    pointer-events: none;
+}
+.live-editor-participant-bar-btn-active .live-editor-participant-bar-btn-fill {
+    transform: scaleX(1);
+}
+.live-editor-participant-bar-btn-fill.live-editor-participant-bar-btn-fill-running {
+    animation-name: live-editor-participant-bar-countdown;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+}
+@keyframes live-editor-participant-bar-countdown {
+    from { transform: scaleX(1); }
+    to { transform: scaleX(0); }
+}
+.live-editor-participant-bar-btn-icon,
+.live-editor-participant-bar-btn-text {
+    position: relative;
+}
+.live-editor-participant-bar-btn-icon {
+    display: flex;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+.live-editor-participant-bar-btn-icon svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+/*no room for the full buttons in the tile: square icons*/
+.live-editor-participant-bar-compact .live-editor-participant-bar-btn {
+    width: 22px;
+    padding: 0;
+    justify-content: center;
+}
+.live-editor-participant-bar-compact .live-editor-participant-bar-btn-text {
+    display: none;
+}
+/*end: control bar of a participant's tile*/
 .live-editor-dialog-body .live-editor-canvas-preview-hovering{
     position:absolute;
     z-index: 999;
