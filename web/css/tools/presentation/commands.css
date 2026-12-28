@@ -2,6 +2,9 @@
     height: 100%;
     overflow: hidden;
 }
+.Media_presentation_commands_preview_dialog {
+    padding: 10px;
+}
 /* Media/presentation/commands tool */
 
 .Media_presentation_commands_tool {
