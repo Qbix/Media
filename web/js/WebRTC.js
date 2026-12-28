@@ -870,6 +870,12 @@
         var screensRendering = (function () {
             var activeScreen;
             var activeScreenRect;
+            //Desktop minimized/maximized layout (tiles around control bar) keeps its own order of tiles, independent
+            //of roomScreens order (screen.show() appends screen to the end of roomScreens), so tiles keep their places.
+            //wrapLayoutSlots - result of the latest render of this layout: [{screen, rect, side, maximized}], i-th screen got i-th rect.
+            //wrapLayoutOrder - order of tiles for the render in progress: [{screen, prevIndex}] (see getWrapLayoutOrder).
+            var wrapLayoutSlots = [];
+            var wrapLayoutOrder = [];
             var activeScreensType;
             var viewMode;
             var loudestMode;
@@ -2601,6 +2607,37 @@
             }
 
             /**
+             * Order of tiles for desktop minimized/maximized layout. Tiles rendered before keep their slots (and their
+             * order); a new tile takes a slot freed by a removed tile (e.g. participant's camera screen replaced by
+             * his screensharing screen), the rest of new tiles are added to the end. Slot of maximized screen is not
+             * reused as it has the size of the maximized screen.
+             * @method getWrapLayoutOrder
+             * @param {Array} screens Screens to render
+             * @return {Array} [{screen, prevIndex}], prevIndex - index of the slot in wrapLayoutSlots, null for new slots
+             * (they always go after the slots with prevIndex)
+             */
+            function getWrapLayoutOrder(screens) {
+                var newScreens = screens.filter(function (screen) {
+                    return !wrapLayoutSlots.some(function (slot) {
+                        return slot.screen == screen;
+                    });
+                });
+                var order = [];
+                for (let i = 0; i < wrapLayoutSlots.length; i++) {
+                    let slot = wrapLayoutSlots[i];
+                    if (screens.indexOf(slot.screen) != -1) {
+                        order.push({screen: slot.screen, prevIndex: i});
+                    } else if (newScreens.length != 0 && !slot.maximized) {
+                        order.push({screen: newScreens.shift(), prevIndex: i});
+                    }
+                }
+                for (let i = 0; i < newScreens.length; i++) {
+                    order.push({screen: newScreens[i], prevIndex: null});
+                }
+                return order;
+            }
+
+            /**
              * Prepares screens for layout changing. Changes class of screens and its container depending on passed
              * layout when layout is being changed.
              * @method toggleScreensClass
@@ -2736,6 +2773,7 @@
                     var isMinimizedLayout = layout == 'minimizedScreensGrid' || layout == 'minimizedVerticalMobile' || layout == 'minimizedHorizontalMobile';
 
                     var elements = []
+                    var layoutScreens = [];
                     log('toggleScreensClass roomScreens', isMinimizedLayout, layout);
 
                     for(var s in roomScreens) {
@@ -2752,6 +2790,7 @@
                             screen.screenEl.classList.add(maximizedScreenClass);
                         }
 
+                        layoutScreens.push(screen);
                         if(!Q.info.isMobile) {
                             elements.push(screen.screenEl);
                         } else {
@@ -2763,6 +2802,14 @@
                             if(screen == activeScreen) moveScreenBack.call(screen.screenEl);
                         }
 
+                    }
+
+                    //Q.layouts gives i-th rect to i-th element, so tiles are passed in stable order, not in roomScreens order
+                    if(!Q.info.isMobile && (layout == 'minimizedScreensGrid' || layout == 'maximizedScreensGrid')) {
+                        wrapLayoutOrder = getWrapLayoutOrder(layoutScreens);
+                        elements = wrapLayoutOrder.map(function (slot) {
+                            return slot.screen.screenEl;
+                        });
                     }
 
                     log('toggleScreensClass elements', elements);
@@ -4075,13 +4122,23 @@
 
                     var prevElPos = _layoutTool.elementToWrapPosition;
 
-                    if((prevElPos != null && (elementToWrap.top != prevElPos.top || elementToWrap.left != prevElPos.left))
+                    //tiles in the order they are passed to Q.layouts (i-th tile gets i-th rect), see toggleScreensClass
+                    var layoutScreens = wrapLayoutOrder.map(function (slot) {
+                        return slot.screen;
+                    });
+                    //rects of the previous render can be reused only if they belong to the tiles from wrapLayoutSlots
+                    var prevRectsConsistent = layoutScreens.length == count && wrapLayoutSlots.length == _layoutTool.currentRects.length;
+                    //1px tolerance: subpixel changes of control bar's position should not regenerate the whole layout
+                    var wrapElMoved = prevElPos != null && (Math.abs(elementToWrap.top - prevElPos.top) > 1 || Math.abs(elementToWrap.left - prevElPos.left) > 1);
+
+                    if(wrapElMoved || !prevRectsConsistent
                         || (_layoutTool.state.currentGenerator != 'maximizedScreensGrid' && _layoutTool.state.currentGenerator != 'minimizedScreensGrid')) {
                         _layoutTool.currentRects = [];
                         _layoutTool.state.currentMappedRects = [];
                         rebuild = true;
                     }
-                    _layoutTool.elementToWrapPosition = elementToWrap;
+                    //position is remembered only when layout is regenerated, so slow moving of the bar is detected too
+                    if(rebuild || prevElPos == null) _layoutTool.elementToWrapPosition = elementToWrap;
 
                     var rectWidth = 90;
                     var rectHeight = 90;
@@ -4107,20 +4164,30 @@
 
                     if(_layoutTool.currentRects.length == 0 /*|| _layoutTool.basicGridRects.length < count*/ || rebuild) {
                         log('minimizedOrMaximizedScreenGrid: 1')
-                        _layoutTool.currentRects = build(container, count, elementToWrap, maximized);
+                        _layoutTool.currentRects = buildKeepingSides();
                         rectsRegenerated = true;
                     } else {
                         log('minimizedOrMaximizedScreenGrid: 2')
+
+                        //rects of tiles that were rendered before (or took a freed slot), in the current order of tiles
+                        var prevRects = [];
+                        for (let i = 0; i < wrapLayoutOrder.length; i++) {
+                            if(wrapLayoutOrder[i].prevIndex == null) break; //new slots are always at the end
+                            prevRects.push(_layoutTool.currentRects[wrapLayoutOrder[i].prevIndex]);
+                        }
+
+                        if(prevRects.length < _layoutTool.currentRects.length) {
+                            log('minimizedOrMaximizedScreenGrid: 4')
+                            _layoutTool.currentRects = removeAndUpdate(prevRects);
+                            rectsRegenerated = true;
+                        } else {
+                            _layoutTool.currentRects = prevRects;
+                        }
 
                         if(count > _layoutTool.currentRects.length) {
                             log('minimizedOrMaximizedScreenGrid: 3')
                             var availableRects = addAndUpdate(container, count, elementToWrap, maximized);
                             _layoutTool.currentRects = _layoutTool.currentRects.concat(availableRects);
-                            rectsRegenerated = true;
-
-                        } else if(count < _layoutTool.currentRects.length) {
-                            log('minimizedOrMaximizedScreenGrid: 4')
-                            _layoutTool.currentRects = removeAndUpdate(container, count, elementToWrap, maximized);
                             rectsRegenerated = true;
                         }
                     }
@@ -4136,7 +4203,99 @@
 
                     log('minimizedOrMaximizedScreenGrid: _layoutTool.currentRects', _layoutTool.currentRects)
 
+                    //remember where every tile was placed: used to keep tiles in their places in next renders
+                    wrapLayoutSlots = layoutScreens.map(function (screen, i) {
+                        var r = _layoutTool.currentRects[i];
+                        return {
+                            screen: screen,
+                            rect: r ? new DOMRect(r.x, r.y, r.width, r.height) : null,
+                            side: r ? getRectSide(r) : null,
+                            rank: r ? getRectRank(r) : null,
+                            maximized: maximized && screen == _layoutTool.maximizedScreen
+                        };
+                    });
+
                     return  _layoutTool.currentRects;
+
+                    /**
+                     * Index of the screen in the order of tiles of this render
+                     */
+                    function indexOfLayoutScreen(screen) {
+                        if(screen == null) return null;
+                        var index = layoutScreens.indexOf(screen);
+                        return index != -1 ? index : null;
+                    }
+
+                    /**
+                     * Side of the control bar the rect is on
+                     */
+                    function getRectSide(rect) {
+                        var wrapElCenterX = (elementToWrap.left - containerRect.left) + elementToWrap.width / 2;
+                        return rect.x + rect.width / 2 < wrapElCenterX ? 'left' : 'right';
+                    }
+
+                    /**
+                     * How far the rect is from the control bar: row (counting from the bar) first, then horizontal
+                     * distance. Tiles with smaller rank are closer to the bar.
+                     */
+                    function getRectRank(rect) {
+                        var wrapElCenterX = (elementToWrap.left - containerRect.left) + elementToWrap.width / 2;
+                        var wrapElCenterY = (elementToWrap.top - containerRect.top) + elementToWrap.height / 2;
+                        var dx = Math.abs(rect.x + rect.width / 2 - wrapElCenterX);
+                        var dy = Math.abs(rect.y + rect.height / 2 - wrapElCenterY);
+                        return Math.round(dy / (rectHeight + spaceBetween)) * 100000 + dx;
+                    }
+
+                    /**
+                     * Regenerates rects for all tiles. build() alone places tiles by their index and splits them evenly
+                     * between sides (right, left, right...), ignoring where they were. Instead, every tile that was
+                     * rendered before stays on its side of the control bar and keeps its order from the bar (closest
+                     * tiles stay closest), so tiles don't jump to another side when layout is regenerated (control bar
+                     * moved, window resized, switched back from another layout etc.). New tiles (and the maximized one,
+                     * which had no small rect) take the remaining rects closest to the bar.
+                     * @method buildKeepingSides
+                     * @return {Array} Rects, in the order of tiles (layoutScreens)
+                     */
+                    function buildKeepingSides() {
+                        var knownTiles = [];
+                        for (let i = 0; i < wrapLayoutOrder.length; i++) {
+                            let prevIndex = wrapLayoutOrder[i].prevIndex;
+                            let prevSlot = prevIndex != null ? wrapLayoutSlots[prevIndex] : null;
+                            if(!prevSlot || !prevSlot.rect || prevSlot.maximized) continue;
+                            knownTiles.push({tile: i, side: prevSlot.side, rank: prevSlot.rank});
+                        }
+                        if(knownTiles.length == 0 || layoutScreens.length != count) {
+                            return build(container, count, elementToWrap, maximized);
+                        }
+
+                        //twice as many rects as needed, so each side has enough rects even if all tiles are on one side
+                        var candidates = build(container, count * 2, elementToWrap, maximized);
+                        var result = new Array(count);
+                        var taken = [];
+                        ['left', 'right'].forEach(function (side) {
+                            var tiles = knownTiles.filter(function (t) {
+                                return t.side == side;
+                            }).sort(function (a, b) {
+                                return a.rank - b.rank;
+                            });
+                            //build() creates rects of each side starting from the closest to the bar
+                            var sideRects = [];
+                            for (let j = 0; j < candidates.length; j++) {
+                                if(getRectSide(candidates[j]) == side) sideRects.push(j);
+                            }
+                            for (let t = 0; t < tiles.length && t < sideRects.length; t++) {
+                                result[tiles[t].tile] = candidates[sideRects[t]];
+                                taken[sideRects[t]] = true;
+                            }
+                        });
+                        var freeRects = candidates.filter(function (r, j) {
+                            return !taken[j];
+                        });
+                        for (let i = 0; i < count; i++) {
+                            if(!result[i]) result[i] = freeRects.shift();
+                        }
+                        return result;
+                    }
 
                     function getControlsAlign() {
 
@@ -4183,26 +4342,11 @@
                     function maximizeScreen(){
                         //log('minimizedOrMaximizedScreenGrid: maximizeScreen', JSON.stringify(_layoutTool.currentRects))
 
-                        var indexToMaximize;
-
-                        for(let s in roomScreens) {
-                            if(activeScreen == roomScreens[s]) {
-                                indexToMaximize = parseInt(s);
-                                break;
-                            }
-                        }
+                        //indexes in the order of tiles of this render (not in roomScreens), as rects are mapped to it
+                        var indexToMaximize = indexOfLayoutScreen(activeScreen);
                         log('minimizedOrMaximizedScreenGrid: maximizeScreen: indexToMaximize', indexToMaximize, _layoutTool.maximizedScreen)
 
-
-                        var currentMaximizedIndex;
-                        if(_layoutTool.maximizedScreen != null) {
-                            for(let s in roomScreens) {
-                                if(_layoutTool.maximizedScreen == roomScreens[s]) {
-                                    currentMaximizedIndex = s;
-                                    break;
-                                }
-                            }
-                        }
+                        var currentMaximizedIndex = indexOfLayoutScreen(_layoutTool.maximizedScreen);
 
                         log('minimizedOrMaximizedScreenGrid: maximizeScreen: currentMaximizedIndex', currentMaximizedIndex)
 
@@ -4285,7 +4429,7 @@
 
                         log('minimizedOrMaximizedScreenGrid: maximizeScreen: before if5', currentMaximizedIndex, currentMaximizedIndex != indexToMaximize);
 
-                        if(currentMaximizedIndex && currentMaximizedIndex != indexToMaximize) {
+                        if(currentMaximizedIndex != null && indexToMaximize != null && currentMaximizedIndex != indexToMaximize) {
                             log('minimizedOrMaximizedScreenGrid: maximizeScreen: if5');
 
                             _layoutTool.currentRects[currentMaximizedIndex].x = minimizedRect.x;
@@ -4306,15 +4450,7 @@
                     function minimizeScreen(){
                         log('minimizedOrMaximizedScreenGrid: minimizeScreen', activeScreen, initCount)
 
-                        var currentMaximizedIndex;
-                        if(_layoutTool.maximizedScreen != null) {
-                            for (var s in roomScreens) {
-                                if (_layoutTool.maximizedScreen == roomScreens[s]) {
-                                    currentMaximizedIndex = parseInt(s, 10);
-                                    break;
-                                }
-                            }
-                        }
+                        var currentMaximizedIndex = indexOfLayoutScreen(_layoutTool.maximizedScreen);
                         log('minimizedOrMaximizedScreenGrid: minimizeScreen: currentMaximizedIndex', currentMaximizedIndex)
 
                         if(currentMaximizedIndex == null) {
@@ -5701,37 +5837,20 @@
                         }
                     }
 
-                    function removeAndUpdate() {
+                    /**
+                     * Some tiles were removed: move remaining tiles into the freed places (towards the control bar)
+                     * @param {Array} actualLayoutRects Current rects of remaining tiles, in the order of tiles
+                     * @return {Array} Updated rects, in the order of tiles
+                     */
+                    function removeAndUpdate(actualLayoutRects) {
                         log('minimizedOrMaximizedScreenGrid: removeAndUpdate')
-                        var count = roomScreens.length;
-
-                        var elementRects = [];
-
-                        var currentlyMaximizedElIndex;
-                        for (let i = 0; i < count; i++) {
-                            var screen = roomScreens[i];
-                            if(screen == activeScreen) currentlyMaximizedElIndex = i;
-                            var screenRect = screen.screenEl.getBoundingClientRect();
-                            if(_roomsMedia.contains(screen.screenEl)) elementRects.push(screenRect);
-                        }
-
-                        var actualLayoutRects = []
-                        for(var i = 0; i < _layoutTool.state.currentMappedRects.length; i++) {
-                            if(_roomsMedia.contains(_layoutTool.state.currentMappedRects[i].el) ) {
-                                actualLayoutRects.push(_layoutTool.state.currentMappedRects[i].rect);
-                            }
-                        }
 
                         var diff = compareLayoutStates(_layoutTool.basicGridRects, actualLayoutRects);
 
-                        var resultLayoutRects;
-
-                        if(diff.length != 0) {
-                            for(var s in diff) {
-                                resultLayoutRects = fillFreeSpaceWithClosestRects(diff[s], actualLayoutRects, (activeScreenRect ? [activeScreenRect] : null));
-                            }
-                        } else resultLayoutRects = elementRects;
-
+                        var resultLayoutRects = actualLayoutRects;
+                        for(var s in diff) {
+                            resultLayoutRects = fillFreeSpaceWithClosestRects(diff[s], actualLayoutRects, (activeScreenRect ? [activeScreenRect] : null));
+                        }
 
                         return resultLayoutRects;
                     }
