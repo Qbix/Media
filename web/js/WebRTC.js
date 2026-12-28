@@ -4130,6 +4130,9 @@
                     var prevRectsConsistent = layoutScreens.length == count && wrapLayoutSlots.length == _layoutTool.currentRects.length;
                     //1px tolerance: subpixel changes of control bar's position should not regenerate the whole layout
                     var wrapElMoved = prevElPos != null && (Math.abs(elementToWrap.top - prevElPos.top) > 1 || Math.abs(elementToWrap.left - prevElPos.left) > 1);
+                    //previous layout (Q.layouts updates them after this generator returns); used when switching from another layout
+                    var prevGenerator = _layoutTool.state.currentGenerator;
+                    var prevMappedRects = _layoutTool.state.currentMappedRects || [];
 
                     if(wrapElMoved || !prevRectsConsistent
                         || (_layoutTool.state.currentGenerator != 'maximizedScreensGrid' && _layoutTool.state.currentGenerator != 'minimizedScreensGrid')) {
@@ -4257,6 +4260,12 @@
                      * @return {Array} Rects, in the order of tiles (layoutScreens)
                      */
                     function buildKeepingSides() {
+                        //switched from another layout (e.g. regular grid): tiles keep the order they had on the screen
+                        if(prevGenerator != 'minimizedScreensGrid' && prevGenerator != 'maximizedScreensGrid' && layoutScreens.length == count) {
+                            let rects = buildKeepingVisualOrder();
+                            if(rects) return rects;
+                        }
+
                         var knownTiles = [];
                         for (let i = 0; i < wrapLayoutOrder.length; i++) {
                             let prevIndex = wrapLayoutOrder[i].prevIndex;
@@ -4293,6 +4302,59 @@
                         });
                         for (let i = 0; i < count; i++) {
                             if(!result[i]) result[i] = freeRects.shift();
+                        }
+                        return result;
+                    }
+
+                    /**
+                     * Used when switching from another layout (regular grid, tiled etc.). build() places tiles by index
+                     * (right, left, right...), so [Alex, John] became [John, bar, Alex]. Instead, tiles get rects in the
+                     * same left-to-right order they had in the previous layout: [Alex, bar, John]. Tile that is being
+                     * maximized gets the outermost rect, so taking it out leaves no gap. Tiles that weren't in the previous
+                     * layout get the remaining rects.
+                     * @method buildKeepingVisualOrder
+                     * @return {Array|null} Rects, in the order of tiles (layoutScreens); null if no tile had a position
+                     */
+                    function buildKeepingVisualOrder() {
+                        var tileToMaximize = maximized ? indexOfLayoutScreen(activeScreen) : null;
+                        var tiles = [];
+                        var otherTiles = [];
+                        for (let i = 0; i < layoutScreens.length; i++) {
+                            if(i === tileToMaximize) continue;
+                            let mapped = null;
+                            for (let m = 0; m < prevMappedRects.length; m++) {
+                                if(prevMappedRects[m].el == layoutScreens[i].screenEl) {
+                                    mapped = prevMappedRects[m].rect;
+                                    break;
+                                }
+                            }
+                            if(mapped) {
+                                tiles.push({tile: i, x: mapped.x + mapped.width / 2, y: mapped.y + mapped.height / 2});
+                            } else {
+                                otherTiles.push(i);
+                            }
+                        }
+                        if(tiles.length == 0) return null;
+
+                        var rects = build(container, count, elementToWrap, maximized);
+                        if(rects.length < count) return null;
+                        var result = new Array(count);
+                        //build() creates rects from the closest to the bar, the last one is the outermost
+                        if(tileToMaximize != null) result[tileToMaximize] = rects.pop();
+                        //the closest to the bar rects go to tiles that had a position, paired left to right
+                        var byPosition = function (a, b) {
+                            return Math.abs(a.x - b.x) >= 1 ? a.x - b.x : a.y - b.y;
+                        };
+                        var tileRects = rects.slice(0, tiles.length).map(function (r) {
+                            return {rect: r, x: r.x + r.width / 2, y: r.y + r.height / 2};
+                        }).sort(byPosition);
+                        tiles.sort(byPosition);
+                        for (let t = 0; t < tiles.length; t++) {
+                            result[tiles[t].tile] = tileRects[t].rect;
+                        }
+                        var restRects = rects.slice(tiles.length);
+                        for (let t = 0; t < otherTiles.length; t++) {
+                            result[otherTiles[t]] = restRects[t];
                         }
                         return result;
                     }
