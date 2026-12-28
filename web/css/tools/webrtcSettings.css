@@ -49,3 +49,32 @@
   padding: 10px;
   flex: 1;
 }
+
+
+/* make the dialog slot a flex container */
+.Q_dialog_slot:has(> .webrtc-settings) {
+    display: flex;
+    flex-direction: column;
+}
+
+/* let the tool shrink to the slot's height */
+.webrtc-settings {
+    display: flex;
+    flex-direction: column;
+    max-width: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* keep the tabs at full height */
+.webrtc-settings .webrtc-settings-container {
+    flex-shrink: 0;
+}
+
+/* the scrolling area */
+.webrtc-settings .settings-params {
+    padding: 10px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
