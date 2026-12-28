@@ -480,6 +480,7 @@
 			var state = this.state;
 
 			Q.Dialogs.push({
+				emoji: '🎙️',
 				title: tool.text.NewEpisode,
 				className: "Media_dialog_newEpisode",
 				content: "<div data-name='title'></div><button class='Q_button' type='button' name='add'>Add New Episode</button>",

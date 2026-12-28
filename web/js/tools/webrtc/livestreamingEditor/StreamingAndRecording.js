@@ -152,6 +152,7 @@ Q.Media.WebRTC.livestreaming.StreamingAndRecording = function (tool) {
                 let streamingControlsEl = document.querySelector('.live-editor-preview');
                 let rectangleToShowIn = streamingControlsEl ? streamingControlsEl.getBoundingClientRect() : null;
                 Q.Dialogs.push({
+                    emoji: '📡',
                     title: 'Live Stream Destinations',
                     className: 'live-editor-dialog live-editor-stream-rtmp-popup',
                     content: rtmpStreaming.getSection(),
@@ -191,6 +192,7 @@ Q.Media.WebRTC.livestreaming.StreamingAndRecording = function (tool) {
                     title: 'Stream to custom RTMP'
                 });
                 Q.Dialogs.push({
+                    emoji: '📼',
                     title: 'My Recordings',
                     className: 'live-editor-recordings-dialog',
                     content: Q.Tool.setUpElement(

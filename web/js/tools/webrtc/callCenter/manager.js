@@ -299,6 +299,7 @@
                         settingsBtn.addEventListener('click', function (e) {
                             var settings = tool.createSettingsDialog();
                             Q.Dialogs.push({
+                                emoji: '🎭',
                                 title: 'Assign roles in call center',
                                 content: settings,
                                 onClose: function () {
@@ -1740,6 +1741,7 @@
                     )
                 } else {
                     Q.Dialogs.push({
+                        emoji: '💬',
                         title: 'Chat',
                         className: 'media-callcenter-m-chat-dialog',
                         content: Q.Tool.setUpElement('div', 'Streams/chat', Q.extend({}, {}, {

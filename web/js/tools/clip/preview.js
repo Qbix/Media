@@ -766,6 +766,7 @@ Q.Tool.define("Media/clip/preview", ["Streams/preview"], function _Media_clip_pr
 		});
 
 		return Q.Dialogs.push({
+			emoji: '🎬',
 			title: text.ClipCreatedTitle || "Clip link",
 			className: "Media_clip_createdDialog",
 			content: $content[0],

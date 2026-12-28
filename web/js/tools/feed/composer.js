@@ -52,6 +52,7 @@ Q.Tool.define("Media/feed/composer", function(options) {
 		var title = Q.getObject(['newFeed', 'locationTitle'], tool.text);
 		var element = Q.Tool.setUpElement('div', 'Places/user/location');
 		Q.Dialogs.push({
+			emoji: '📍',
 			title: title || 'Set Your Location',
 			content: element,
 			onActivate: function (dialog) {

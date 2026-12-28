@@ -207,6 +207,7 @@ Q.Tool.define("Media/webrtc/event", function (options) {
 				return;
 			}
 			Q.Dialogs.push({
+				emoji: '📅',
 				title: Q.getObject(['event', 'tool', 'updateTeleconference'], tool.text),
 				apply: true,
 				content: Q.Tool.setUpElement('div', 'Media/webrtc/scheduler', {

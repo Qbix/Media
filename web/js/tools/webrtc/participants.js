@@ -279,6 +279,7 @@
 
                 function showSetingsTool() {
                     Q.Dialogs.push({
+                        emoji: '⚙️',
                         title: 'Teleconference settings',
                         className: 'Media_manage_webrtc_permissions',
                         content: tool.settingsTool.settingsUI,

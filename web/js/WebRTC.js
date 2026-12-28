@@ -7178,6 +7178,7 @@
 
             instructionsPermissionDialog.appendChild(dialogList);
             Q.Dialogs.push({
+                emoji: '🎤',
                 title: Q.getObject("webrtc.webInstructionsDialog.dialogTitle", text),
                 className: 'Media_webrtc_devices_dialog',
                 content: instructionsPermissionDialog,
@@ -7219,6 +7220,7 @@
 									<li>` + text.webrtc.iosInstructionsDialog.point4.interpolate({communityId: Q.Users.communityId}) + `</li>`;
                             instructionsPermissionDialog.appendChild(dialogList);
                             Q.Dialogs.push({
+                                emoji: '🎤',
                                 title: Q.getObject("webrtc.iosInstructionsDialog.dialogTitle", text),
                                 className: 'Media_webrtc_devices_dialog',
                                 content: instructionsPermissionDialog,
@@ -8095,6 +8097,7 @@
 
                     if (preparingWindow) {
                         Q.Dialogs.push({
+                            emoji: '⏳',
                             title: 'Preparing to join the meeting',
                             className: 'Media_webrtc_devices_dialog',
                             content: Q.Tool.setUpElement(
@@ -8185,6 +8188,7 @@
 									<li>` + text.webrtc.androidInstructionsDialog.point5.interpolate({ kind: kind }) + `</li>`;
                             instructionsPermissionDialog.appendChild(dialogList);
                             Q.Dialogs.push({
+                                emoji: '🎤',
                                 title: Q.getObject("webrtc.androidInstructionsDialog.dialogTitle", text),
                                 className: 'Media_webrtc_devices_dialog',
                                 content: instructionsPermissionDialog,
@@ -8705,6 +8709,7 @@
 									<li>` + (Q.info.useTouchEvents ? 'Tap' : 'Click') + ` "Allow" when dialog will appear asking for access to your ` + kind + `</li>`;
         instructionsPermissionDialog.appendChild(dialogList);
         Q.Dialogs.push({
+            emoji: '🎤',
             title: text.webrtc.webInstructionsDialog.dialogTitle,
             className: 'Media_webrtc_devices_dialog',
             content: instructionsPermissionDialog,
@@ -8724,6 +8729,7 @@
 									<li>Find "` + Q.Users.communityId + `" and enable</li>`;
         instructionsPermissionDialog.appendChild(dialogList);
         Q.Dialogs.push({
+            emoji: '🎤',
             title: text.webrtc.webInstructionsDialog.dialogTitle,
             className: 'Media_webrtc_devices_dialog',
             content: instructionsPermissionDialog,
@@ -8744,6 +8750,7 @@
 									<li>Enable ` + kind + `</li>`;
         instructionsPermissionDialog.appendChild(dialogList);
         Q.Dialogs.push({
+            emoji: '🎤',
             title: text.webrtc.webInstructionsDialog.dialogTitle,
             className: 'Media_webrtc_devices_dialog',
             content: instructionsPermissionDialog,

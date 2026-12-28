@@ -253,6 +253,7 @@ Q.exports(function (options, index, columnElement, data) {
 					};
 
 					Q.Dialogs.push({
+						emoji: '🔐',
 						className: 'Media_feed_access',
 						title: text.feeds.RequestFeedAccess,
 						template: {

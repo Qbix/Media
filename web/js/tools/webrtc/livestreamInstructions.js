@@ -95,6 +95,7 @@
 
                         toolIconCon.addEventListener('click', function () {
                             Q.Dialogs.push({
+                                emoji: '📡',
                                 title: 'Livestream instructions',
                                 className: 'Streams_livestream_instructions_dialog',
                                 content: tabsCon,
