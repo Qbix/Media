@@ -2223,15 +2223,17 @@
                                         }
                                     );
                                 //}
+
+                                let screenBtnCon = document.createElement('DIV');
+                                screenBtnCon.className = 'live-editor-participants-item-btn live-editor-participants-item-screen-btn';
+                                if (!(participantInstance.isLocal && Q.info.isMobile)) participantItemControls.appendChild(screenBtnCon);
+                                let screenBtnIcon = document.createElement('DIV');
+                                screenBtnIcon.className = 'live-editor-participants-item-icon live-editor-participants-item-screen-icon';
+                                screenBtnIcon.innerHTML = tool.icons.participantsEnabledScreenSource;
+                                screenBtnCon.appendChild(screenBtnIcon);
+                                listItemInstance.screenIconEl = screenBtnIcon;
                             }
                             
-                            let screenBtnCon = document.createElement('DIV');
-                            screenBtnCon.className = 'live-editor-participants-item-btn live-editor-participants-item-screen-btn';
-                            if(!(participantInstance.isLocal && Q.info.isMobile)) participantItemControls.appendChild(screenBtnCon);
-                            let screenBtnIcon = document.createElement('DIV');
-                            screenBtnIcon.className = 'live-editor-participants-item-icon live-editor-participants-item-screen-icon';
-                            screenBtnIcon.innerHTML = tool.icons.participantsEnabledScreenSource;
-                            screenBtnCon.appendChild(screenBtnIcon);
 
                             let visibilityBtnCon = document.createElement('DIV');
                             visibilityBtnCon.className = 'live-editor-participants-item-btn live-editor-participants-item-visibility-btn';
@@ -2250,7 +2252,6 @@
                             listItemInstance.itemEl = participantItemContainer;
                             listItemInstance.visibilityIconEl = visibilityBtnIcon;
                             listItemInstance.audioIconEl = audioBtnIcon;
-                            listItemInstance.screenIconEl = screenBtnIcon;
 
                             visibilityBtnCon.addEventListener('click', function(){
                                 let sourceInstance = _state.sourceInstance;

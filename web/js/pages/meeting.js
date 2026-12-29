@@ -138,7 +138,7 @@ Q.page("Media/meeting", function () {
             }, {
                 method: 'post',
                 fields: {
-                    meetingParams: {accessType: 'trusted'}
+                    meetingParams: {accessType: 'open'} //anyone with the link can join; can be changed in the scheduler
                 }
             });
         });
