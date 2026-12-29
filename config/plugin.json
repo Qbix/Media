@@ -34,7 +34,7 @@
 			"Streams/message/Streams/join": ["Media/after/Streams_message_Streams_join"],
 			"Streams/message/Streams/leave": ["Media/after/Streams_message_Streams_leave"],
 			"Streams/message/Media/livestream/start": ["Media/after/Streams_message_Media_livestream_start"],
-			"Streams/message/Media/livestream/stop": ["Media/after/Streams_message_Media_livestream_stop"],
+			"Streams/message/Media/livestream/stop": ["Media/after/Streams_message_Media_livestream_stop"]
 		},
 		"text": {
 			"Media": {
