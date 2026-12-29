@@ -876,6 +876,9 @@
             //wrapLayoutOrder - order of tiles for the render in progress: [{screen, prevIndex}] (see getWrapLayoutOrder).
             var wrapLayoutSlots = [];
             var wrapLayoutOrder = [];
+            //Common order of tiles for all layouts (see sortRoomScreens): [{participant: key, purpose: 'camera'|'screen'}],
+            //tiles in order of appearance; a participant who reconnects keeps his places.
+            var tilesOrder = [];
             var activeScreensType;
             var viewMode;
             var loudestMode;
@@ -2637,6 +2640,136 @@
                 return order;
             }
 
+            function participantOrderKey(participant) {
+                return participant.identity || participant.sid || participant;
+            }
+
+            /**
+             * Place of the tile (screen) in the common order of tiles. Tile seen for the first time is added next to the
+             * tiles of the same participant (camera before screensharing), so e.g. screensharing screen that replaced
+             * participant's camera screen takes its place; tile of a new participant is added to the end.
+             * @method tileOrderIndex
+             * @param {Object} screen
+             * @return {Number}
+             */
+            function tileOrderIndex(screen) {
+                var participantKey = participantOrderKey(screen.participant);
+                var purpose = screen.screensharing ? 'screen' : 'camera';
+                var first = -1, last = -1;
+                for (let i = 0; i < tilesOrder.length; i++) {
+                    if(tilesOrder[i].participant !== participantKey) continue;
+                    if(tilesOrder[i].purpose == purpose) return i;
+                    if(first == -1) first = i;
+                    last = i;
+                }
+                var tile = {participant: participantKey, purpose: purpose};
+                if(first == -1) {
+                    tilesOrder.push(tile);
+                    return tilesOrder.length - 1;
+                }
+                var index = purpose == 'camera' ? first : last + 1;
+                tilesOrder.splice(index, 0, tile);
+                return index;
+            }
+
+            /**
+             * Sorts roomScreens (in place) in the common order of tiles, so every layout shows tiles in the same order and
+             * switching between layouts doesn't shuffle them. Without it, the order would depend on the history of
+             * screen.show() calls (it appends screen to the end), e.g. participant's screensharing screen that replaced his
+             * camera screen would go to the end. Similar to the livestreaming editor (CanvasComposer's _participantOrder).
+             * @method sortRoomScreens
+             */
+            function sortRoomScreens() {
+                //tiles seen for the first time are registered in the current order of screens (order of appearance)
+                for (let i = 0; i < roomScreens.length; i++) {
+                    tileOrderIndex(roomScreens[i]);
+                }
+                roomScreens.sort(function (a, b) {
+                    return tileOrderIndex(a) - tileOrderIndex(b);
+                });
+            }
+
+            /**
+             * Updates the common order of tiles from their order on the screen. Used by the layout where tiles keep their
+             * places when tiles are added/removed (minimized/maximized), so their order can differ from the common one.
+             * Given tiles take the places of the same tiles in tilesOrder (in given order), other tiles keep their places.
+             * @method setTilesOrderFromScreens
+             * @param {Array} screens Screens in the order they are shown (left to right)
+             */
+            function setTilesOrderFromScreens(screens) {
+                //register new tiles first: registering can insert into tilesOrder and shift indexes
+                screens.forEach(tileOrderIndex);
+                var indexes = screens.map(tileOrderIndex).filter(function (index, i, all) {
+                    return all.indexOf(index) == i;
+                });
+                var tiles = indexes.map(function (index) {
+                    return tilesOrder[index];
+                });
+                indexes.sort(function (a, b) {
+                    return a - b;
+                });
+                for (let i = 0; i < indexes.length; i++) {
+                    tilesOrder[indexes[i]] = tiles[i];
+                }
+            }
+
+            /**
+             * Indexes of rects in the order they are seen on the screen. Used to give rects to tiles in the common order
+             * of tiles by layouts which create rects in their own order (e.g. right, left, right... of control bar).
+             * @method getRectsIndexesInScreenOrder
+             * @param {Array} rects DOMRects
+             * @param {Boolean} [byColumns] true: left to right, rects in the same column top to bottom (rects along the sides
+             * of control bar or of the screen); false: rows top to bottom, left to right in a row (grids, circle)
+             * @return {Array} indexes of rects
+             */
+            function getRectsIndexesInScreenOrder(rects, byColumns) {
+                var indexes = rects.map(function (r, i) {
+                    return i;
+                });
+                if(byColumns) {
+                    return indexes.sort(function (a, b) {
+                        var ra = rects[a], rb = rects[b];
+                        return Math.abs(ra.x - rb.x) >= 1 ? ra.x - rb.x : ra.y - rb.y;
+                    });
+                }
+                //group rects into rows: rect belongs to the row if its top is within half of height from the row's first rect
+                indexes.sort(function (a, b) {
+                    return rects[a].y - rects[b].y;
+                });
+                var rows = [];
+                for (let i = 0; i < indexes.length; i++) {
+                    let r = rects[indexes[i]];
+                    let row = rows[rows.length - 1];
+                    if(row && r.y - row.y < Math.min(r.height, row.height) / 2) {
+                        row.indexes.push(indexes[i]);
+                    } else {
+                        rows.push({y: r.y, height: r.height, indexes: [indexes[i]]});
+                    }
+                }
+                var result = [];
+                for (let i = 0; i < rows.length; i++) {
+                    result = result.concat(rows[i].indexes.sort(function (a, b) {
+                        return rects[a].x - rects[b].x;
+                    }));
+                }
+                return result;
+            }
+
+            /**
+             * Reorders first count rects so i-th rect is the i-th in the order they are seen on the screen
+             * (see getRectsIndexesInScreenOrder); the rest of rects stay as they are.
+             * @method sortRectsInScreenOrder
+             * @return {Array} New array of rects
+             */
+            function sortRectsInScreenOrder(rects, count, byColumns) {
+                if(!rects) return rects;
+                var head = rects.slice(0, count);
+                var sorted = getRectsIndexesInScreenOrder(head, byColumns).map(function (i) {
+                    return head[i];
+                });
+                return sorted.concat(rects.slice(count));
+            }
+
             /**
              * Prepares screens for layout changing. Changes class of screens and its container depending on passed
              * layout when layout is being changed.
@@ -2645,6 +2778,8 @@
              * @return {Array} Sreens (HTML elements) to render
              */
             function toggleScreensClass(layout) {
+                //every layout renders tiles in the common order (roomScreens is iterated below and by layout generators)
+                sortRoomScreens();
                 var gridClasses = [
                     'Media_webrtc_tiled-screens-grid',
                     'Media_webrtc_squares-screens-grid',
@@ -3087,7 +3222,8 @@
                 var elements = toggleScreensClass('audioScreensGrid');
                 if(!_layoutTool.getLayoutGenerator('audioScreensGrid')) {
                     _layoutTool.setLayoutGenerator('audioScreensGrid', function (container, count) {
-                        return customLayouts.audioScreensGrid(_roomsMedia, roomScreens);
+                        //rects are created around a circle: give them to tiles in reading order (as in the grids)
+                        return sortRectsInScreenOrder(customLayouts.audioScreensGrid(_roomsMedia, roomScreens), count, false);
                     });
                 }
 
@@ -3222,7 +3358,16 @@
                 }
 
                 var elements = toggleScreensClass(activeScreen && activeScreen.screensharing ? 'screenSharing' : 'fullScreen');
-                _layoutTool.animate('fullScreen', elements, 100, true);
+                if(!_layoutTool.getLayoutGenerator('fullScreenInTilesOrder')) {
+                    //Q/layouts' fullScreen creates small rects at the sides by turns (right, left, right...): small tiles get
+                    //them left to right in the common order of tiles. First rect is the main (full screen) one.
+                    _layoutTool.setLayoutGenerator('fullScreenInTilesOrder', function (container, count, tool) {
+                        var rects = _layoutTool.getLayoutGenerator('fullScreen')(container, count, tool);
+                        if(!rects || rects.length < 2) return rects;
+                        return [rects[0]].concat(sortRectsInScreenOrder(rects.slice(1), count - 1, true));
+                    });
+                }
+                _layoutTool.animate('fullScreenInTilesOrder', elements, 100, true);
                 viewMode = activeScreen && activeScreen.screensharing ? 'screenSharing' : 'fullScreen';
 
                 _layoutEvents.dispatch('layoutRendered', {viewMode});
@@ -4130,9 +4275,8 @@
                     var prevRectsConsistent = layoutScreens.length == count && wrapLayoutSlots.length == _layoutTool.currentRects.length;
                     //1px tolerance: subpixel changes of control bar's position should not regenerate the whole layout
                     var wrapElMoved = prevElPos != null && (Math.abs(elementToWrap.top - prevElPos.top) > 1 || Math.abs(elementToWrap.left - prevElPos.left) > 1);
-                    //previous layout (Q.layouts updates them after this generator returns); used when switching from another layout
+                    //previous layout (Q.layouts updates it after this generator returns); used when switching from another layout
                     var prevGenerator = _layoutTool.state.currentGenerator;
-                    var prevMappedRects = _layoutTool.state.currentMappedRects || [];
 
                     if(wrapElMoved || !prevRectsConsistent
                         || (_layoutTool.state.currentGenerator != 'maximizedScreensGrid' && _layoutTool.state.currentGenerator != 'minimizedScreensGrid')) {
@@ -4206,6 +4350,18 @@
 
                     log('minimizedOrMaximizedScreenGrid: _layoutTool.currentRects', _layoutTool.currentRects)
 
+                    //tiles keep their places here when tiles are added/removed, so their order can differ from the common one:
+                    //update the common order, so other layouts show tiles in the same order as they are here
+                    var smallTiles = layoutScreens.filter(function (screen, i) {
+                        return _layoutTool.currentRects[i] && !(maximized && screen == _layoutTool.maximizedScreen);
+                    });
+                    var smallTilesRects = smallTiles.map(function (screen) {
+                        return _layoutTool.currentRects[layoutScreens.indexOf(screen)];
+                    });
+                    setTilesOrderFromScreens(getRectsIndexesInScreenOrder(smallTilesRects, true).map(function (i) {
+                        return smallTiles[i];
+                    }));
+
                     //remember where every tile was placed: used to keep tiles in their places in next renders
                     wrapLayoutSlots = layoutScreens.map(function (screen, i) {
                         var r = _layoutTool.currentRects[i];
@@ -4260,9 +4416,9 @@
                      * @return {Array} Rects, in the order of tiles (layoutScreens)
                      */
                     function buildKeepingSides() {
-                        //switched from another layout (e.g. regular grid): tiles keep the order they had on the screen
+                        //switched from another layout (or first render): tiles are placed in the common order of tiles
                         if(prevGenerator != 'minimizedScreensGrid' && prevGenerator != 'maximizedScreensGrid' && layoutScreens.length == count) {
-                            let rects = buildKeepingVisualOrder();
+                            let rects = buildInTilesOrder();
                             if(rects) return rects;
                         }
 
@@ -4274,7 +4430,7 @@
                             knownTiles.push({tile: i, side: prevSlot.side, rank: prevSlot.rank});
                         }
                         if(knownTiles.length == 0 || layoutScreens.length != count) {
-                            return build(container, count, elementToWrap, maximized);
+                            return (layoutScreens.length == count && buildInTilesOrder()) || build(container, count, elementToWrap, maximized);
                         }
 
                         //twice as many rects as needed, so each side has enough rects even if all tiles are on one side
@@ -4307,54 +4463,32 @@
                     }
 
                     /**
-                     * Used when switching from another layout (regular grid, tiled etc.). build() places tiles by index
-                     * (right, left, right...), so [Alex, John] became [John, bar, Alex]. Instead, tiles get rects in the
-                     * same left-to-right order they had in the previous layout: [Alex, bar, John]. Tile that is being
-                     * maximized gets the outermost rect, so taking it out leaves no gap. Tiles that weren't in the previous
-                     * layout get the remaining rects.
-                     * @method buildKeepingVisualOrder
-                     * @return {Array|null} Rects, in the order of tiles (layoutScreens); null if no tile had a position
+                     * Used when switching from another layout (regular grid, tiled etc.) and on the first render. build()
+                     * creates rects by turns at the right and left of the bar (right, left, right...), so [Alex, John]
+                     * became [John, bar, Alex]. Instead, tiles get rects left to right in the common order of tiles
+                     * (roomScreens, see sortRoomScreens), the same order as in other layouts: [Alex, bar, John]. Tile that is
+                     * being maximized gets the outermost rect, so taking it out leaves no gap.
+                     * @method buildInTilesOrder
+                     * @return {Array|null} Rects, in the order of tiles (layoutScreens)
                      */
-                    function buildKeepingVisualOrder() {
+                    function buildInTilesOrder() {
                         var tileToMaximize = maximized ? indexOfLayoutScreen(activeScreen) : null;
                         var tiles = [];
-                        var otherTiles = [];
                         for (let i = 0; i < layoutScreens.length; i++) {
-                            if(i === tileToMaximize) continue;
-                            let mapped = null;
-                            for (let m = 0; m < prevMappedRects.length; m++) {
-                                if(prevMappedRects[m].el == layoutScreens[i].screenEl) {
-                                    mapped = prevMappedRects[m].rect;
-                                    break;
-                                }
-                            }
-                            if(mapped) {
-                                tiles.push({tile: i, x: mapped.x + mapped.width / 2, y: mapped.y + mapped.height / 2});
-                            } else {
-                                otherTiles.push(i);
-                            }
+                            if(i !== tileToMaximize) tiles.push(i);
                         }
-                        if(tiles.length == 0) return null;
+                        tiles.sort(function (a, b) {
+                            return roomScreens.indexOf(layoutScreens[a]) - roomScreens.indexOf(layoutScreens[b]);
+                        });
 
                         var rects = build(container, count, elementToWrap, maximized);
                         if(rects.length < count) return null;
                         var result = new Array(count);
                         //build() creates rects from the closest to the bar, the last one is the outermost
                         if(tileToMaximize != null) result[tileToMaximize] = rects.pop();
-                        //the closest to the bar rects go to tiles that had a position, paired left to right
-                        var byPosition = function (a, b) {
-                            return Math.abs(a.x - b.x) >= 1 ? a.x - b.x : a.y - b.y;
-                        };
-                        var tileRects = rects.slice(0, tiles.length).map(function (r) {
-                            return {rect: r, x: r.x + r.width / 2, y: r.y + r.height / 2};
-                        }).sort(byPosition);
-                        tiles.sort(byPosition);
+                        var rectsInScreenOrder = getRectsIndexesInScreenOrder(rects, true);
                         for (let t = 0; t < tiles.length; t++) {
-                            result[tiles[t].tile] = tileRects[t].rect;
-                        }
-                        var restRects = rects.slice(tiles.length);
-                        for (let t = 0; t < otherTiles.length; t++) {
-                            result[otherTiles[t]] = restRects[t];
+                            result[tiles[t]] = rects[rectsInScreenOrder[t]];
                         }
                         return result;
                     }
