@@ -324,3 +324,24 @@
     justify-content: center;
     cursor: pointer;
   }
+/* short URL of the room with "Copy" button */
+.webrtc-scheduler-config.webrtc-scheduler-link .webrtc-scheduler-link-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+}
+.webrtc-scheduler-widget .webrtc-scheduler-link-row input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    box-sizing: border-box;
+}
+.webrtc-scheduler-link-row .Q_button {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+}
+.webrtc-scheduler-link-copied {
+    margin-top: 4px;
+    font-size: 13px;
+    opacity: 0.8;
+}

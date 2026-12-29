@@ -7889,6 +7889,8 @@
                         roomId = (response.slots.room.roomId).replace('Media/webrtc/', '');
                         if(_options.roomId == null) _options.roomId = roomId;
                         if(_options.roomPublisherId == null) _options.roomPublisherId = response.slots.room.stream.fields.publisherId;
+                        //code of the room's short URL (/meeting/abc-defg-hij), null if the room has none
+                        module.meetingCode = response.slots.room.meetingCode || null;
                         var turnCredentials = response.slots.room.turnCredentials;
                         var socketServer = Q.url(response.slots.room.socketServer);
                         _debug = response.slots.room.debug;

@@ -874,6 +874,9 @@ function Media_webrtc_post($params = array())
             $response['stream']->content = $callDescription;
         }
     
+        //short URL of the room (/meeting/abc-defg-hij); created for rooms the user publishes or can invite to
+        $response['meetingCode'] = Media_WebRTC::meetingCode($response['stream']);
+
         $meAsParticipant = $response['stream']->participant();
         if (!$meAsParticipant || $meAsParticipant->fields['state'] != 'participating') {
             $response['stream']->join();

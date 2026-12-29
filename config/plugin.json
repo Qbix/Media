@@ -53,6 +53,7 @@
             "Media/youtube/webhook": {"module": "Media", "action": "yt"},
 			"livestream/:publisherId/:livestreamId": { "module": "Media", "action": "livestream" },
 			"livestream/:publisherId/:livestreamId[]": {"module": "Media", "action": "livestream"},
+		    "meeting/:code": { "module": "Media", "action": "meeting" },
 		    "meeting/diagnostics": { "module": "Media", "action": "webrtcDiagnostics" },
 		    "meeting": { "module": "Media", "action": "meeting" },
 		    "clipEditor": { "module": "Media", "action": "clipEditor" },
