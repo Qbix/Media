@@ -6491,11 +6491,8 @@
 
                 if(message.userId == userId) {
                     if(message.immediate === true) {
-                        if(webrtcSignalingLib.initNegotiationState == 'ended') notice.show(message.msg || text.webrtc.notices.forceDisconnectingImmediately);
                         module.stop();
                     } else {
-                        if(webrtcSignalingLib.initNegotiationState == 'ended') notice.show(message.msg || text.webrtc.notices.forceDisconnecting);
-
                         setTimeout(function () {
                             module.stop();
                         }, 5000);
@@ -6504,7 +6501,7 @@
                     for(let p in roomParticipants) {
                         if(roomParticipants[p].isLocal) continue;
                         var platformId = roomParticipants[p].identity != null ? roomParticipants[p].identity.split('\t')[0] : null;
-                        if(userId == platformId) {
+                        if(message.userId == platformId) {
                             roomParticipants[p].remove();
                         }
                     }
@@ -6626,7 +6623,8 @@
             }
 
             function onPersonalPermissionUpdated(insturctions) {
-                if (insturctions.ofUserId == Q.Users.loggedInUserId()) {
+                // messages can still arrive after leaving the call
+                if (webrtcSignalingLib && insturctions.ofUserId == Q.Users.loggedInUserId()) {
                     let localParticipant = webrtcSignalingLib.localParticipant();
 
                     let prevMicPermission = localParticipant.hasPermission('mic');
@@ -7083,6 +7081,13 @@
             webrtcSignalingLib.event.on('reconnectAttempt', function (n) {
                 log('Server reconnection attempt ' + n)
                 connectionState.updateStatus('reconnection attempt ' + n, 'Server connection failed: ');
+            });
+            webrtcSignalingLib.event.on('removed', function () {
+                log('removed from the call')
+                if (!module.isActive()) return;
+                module.stop();
+                // the call's own notices go away with the call, so tell them this way
+                Q.alert(Q.getObject("webrtc.notices.removedFromCall", text));
             });
             webrtcSignalingLib.event.on('forceLeave', function () {
                 log('force leave')

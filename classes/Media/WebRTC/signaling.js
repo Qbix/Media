@@ -1,4 +1,5 @@
 const Q = require('Q');
+const verifyIdentity = require('./identity');
 module.exports = function(socket, io, expressApp) {
     var _debug = Q.Config.get(['Streams', 'webrtc', 'debug'], false);
     var _debug = false;
@@ -15,6 +16,10 @@ module.exports = function(socket, io, expressApp) {
     function rejectTopology(reason) { socket.emit('Media/webrtc/limitedError', {reason}); socket.disconnect(); }
     socket.on('Media/webrtc/joined', function (identity, cb) {
         if (!identity || typeof identity.username !== 'string' || joining) return;
+        if (!verifyIdentity(socket, identity.username.split('\t')[0])) {
+            console.log('Media/webrtc: refused unverified identity', identity.username.split('\t')[0]);
+            return socket.disconnect();
+        }
         joining = true;
         log('Got message: joined ', identity, socket.id);
         socket.socketSid = identity.sid;
@@ -143,6 +148,19 @@ module.exports = function(socket, io, expressApp) {
             if (!['auto','mesh','limited'].includes(identity.topology)) return rejectTopology('Unsupported topology');
             if (!limited && identity.topology === 'limited') return rejectTopology('Requested limited topology unavailable');
             if (limited && (!stream.testReadLevel || !stream.testReadLevel('content'))) return rejectTopology('Room access denied');
+            Q.plugins.Streams.Access.SELECT('*').where({
+                publisherId: roomPublisherId,
+                streamName: streamName,
+                ofUserId: socket.userPlatformId
+            }).limit(1).execute(function (err, rows) {
+            if (err || !socket.connected) return;
+            const row = rows && rows[0] && rows[0].fields;
+            // removed from this call: see Media_WebRTC::markRemoved
+            if (row && Number(row.readLevel) === Q.plugins.Streams.READ_LEVEL['see']
+            && Number(row.writeLevel) === 0 && Number(row.adminLevel) === 0) {
+                socket.emit('Media/webrtc/removed');
+                return socket.disconnect();
+            }
             if (!admission.claim(socketRoom,socket.id,topology)) return rejectTopology('Room topology cannot change while active or test room is full');
             stream.post(socket.userPlatformId, {
                 type: 'Media/webrtc/joined'
@@ -195,6 +213,7 @@ module.exports = function(socket, io, expressApp) {
                 }
                 
             });            
+            });
         });
 
 
@@ -264,6 +283,14 @@ module.exports = function(socket, io, expressApp) {
                 return;
             }
 
+            const byMax = stream.testAdminLevel('max');
+            Q.plugins.Streams.fetchOne(userId, roomPublisherId, streamName, function (err, theirs) {
+            if (err || !theirs || theirs.testAdminLevel('max') || userId === roomPublisherId
+            || (!byMax && theirs.testAdminLevel('manage'))) {
+                log('No permissions to do action');
+                return;
+            }
+
             stream.post(socket.userPlatformId, {
                 type: 'Media/webrtc/left'
             }, function (err) {
@@ -289,6 +316,7 @@ module.exports = function(socket, io, expressApp) {
                         socketClient.disconnect();
                     }
                 }
+            });
             });
         });
     });

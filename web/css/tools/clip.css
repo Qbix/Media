@@ -1001,3 +1001,9 @@ html.Media_clip #content .Media_clip_tool[data-layout="playerOnly"] .Media_clip_
 	border-radius: 3px;
 	margin-right: 5px;
 }
+
+/* Q/badge ignores the pointer unless told otherwise */
+.Media_clip_tool .Q_badge.Media_badge_kick {
+    pointer-events: auto;
+    cursor: pointer;
+}

@@ -2815,6 +2815,10 @@ Q.Media.WebRTCRoomClient = function app(options){
                 if(limitedTransport?.requestSlot){limitedTransport.close();app.event.dispatch('limitedTransportDisconnected');}
             });
 
+            socket.on('Media/webrtc/removed', function (){
+                app.event.dispatch('removed');
+            });
+
             socket.on('Media/webrtc/leave', function (){
                 app.event.dispatch('forceLeave');
             });
