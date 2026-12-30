@@ -226,7 +226,11 @@
 
                         }, {
                             fields: {
-                                action: 'leave', userId: platformId
+                                action: 'leave', userId: platformId,
+                                webrtcStreamPublisher: tool.state.mainRoomConfig.mainRoomStream.fields.publisherId,
+                                webrtcStreamName: tool.state.mainRoomConfig.mainRoomStream.fields.name,
+                                eventsStreamPublisher: tool.state.eventsStream && tool.state.eventsStream.fields.publisherId,
+                                eventsStreamName: tool.state.eventsStream && tool.state.eventsStream.fields.name
                             }
                         })
                     })

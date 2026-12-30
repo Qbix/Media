@@ -73,6 +73,7 @@
 
 		instructionsPermissionDialog.appendChild(dialogList);
 		Q.Dialogs.push({
+			emoji: '🎤',
 			title: Q.getObject("webrtc.webInstructionsDialog.dialogTitle", text),
 			className: 'Media_webrtc_devices_dialog',
 			content: instructionsPermissionDialog,
@@ -99,6 +100,7 @@
 							<li>` + text.webrtc.iosInstructionsDialog.point4.interpolate({communityId: Q.Users.communityId}) + `</li>`;
 		instructionsPermissionDialog.appendChild(dialogList);
 		Q.Dialogs.push({
+			emoji: '🎤',
 			title: Q.getObject("webrtc.iosInstructionsDialog.dialogTitle", text),
 			className: 'Media_webrtc_devices_dialog',
 			content: instructionsPermissionDialog,

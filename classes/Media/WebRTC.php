@@ -407,6 +407,9 @@ abstract class Media_WebRTC
             if (!$stream) {
                 return null;
             }
+            if (self::isRemoved($publisherId, $streamName, Users::loggedInUser(true)->id)) {
+                throw new Exception("You were removed from this call");
+            }
             if (!$stream->testReadLevel("max")) {
                 throw new Exception("Access denied");
             }
@@ -541,6 +544,131 @@ abstract class Media_WebRTC
     }
 
     /**
+     * Rank of a user in a call, for deciding who may remove whom.
+     * The publisher and anyone with "max" admin level rank highest,
+     * then anyone with "manage" (by default the Users/hosts label), then everyone else.
+     * @method rank
+     * @static
+     * @param {string} $publisherId
+     * @param {string} $streamName
+     * @param {string} $userId
+     * @return {integer}
+     */
+    static function rank($publisherId, $streamName, $userId) {
+        if ($userId === $publisherId) {
+            return Streams::$ADMIN_LEVEL['max'];
+        }
+        $stream = Streams_Stream::fetch($userId, $publisherId, $streamName);
+        if (!$stream) {
+            return 0;
+        }
+        foreach (array('max', 'manage') as $level) {
+            if ($stream->testAdminLevel($level)) {
+                return Streams::$ADMIN_LEVEL[$level];
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Whether one user may remove another from a call:
+     * needs "manage" admin level, and a higher rank than the person being removed.
+     * @method canRemove
+     * @static
+     */
+    static function canRemove($publisherId, $streamName, $byUserId, $userId) {
+        $rank = self::rank($publisherId, $streamName, $byUserId);
+        return $rank >= Streams::$ADMIN_LEVEL['manage']
+            && $rank > self::rank($publisherId, $streamName, $userId);
+    }
+
+    /**
+     * Record that a user was removed from a call, by lowering their own access row.
+     * Admitting them again (admitUserToRoom) undoes it.
+     * @method markRemoved
+     * @static
+     */
+    static function markRemoved($publisherId, $streamName, $userId, $byUserId) {
+        $access = new Streams_Access();
+        $access->publisherId = $publisherId;
+        $access->streamName = $streamName;
+        $access->ofUserId = $userId;
+        if (!$access->retrieve()) {
+            // part of the primary key, so it must not be NULL
+            $access->ofContactLabel = '';
+            $access->ofParticipantRole = '';
+        }
+        $access->readLevel = Streams::$READ_LEVEL['see'];
+        $access->writeLevel = Streams::$WRITE_LEVEL['none'];
+        $access->adminLevel = Streams::$ADMIN_LEVEL['none'];
+        $access->grantedByUserId = $byUserId;
+        $access->save();
+    }
+
+    /**
+     * Whether the user was removed from this call
+     * @method isRemoved
+     * @static
+     */
+    static function isRemoved($publisherId, $streamName, $userId) {
+        $access = new Streams_Access();
+        $access->publisherId = $publisherId;
+        $access->streamName = $streamName;
+        $access->ofUserId = $userId;
+        return $access->retrieve()
+            && (int)$access->readLevel === Streams::$READ_LEVEL['see']
+            && (int)$access->writeLevel === Streams::$WRITE_LEVEL['none']
+            && (int)$access->adminLevel === Streams::$ADMIN_LEVEL['none'];
+    }
+
+    /**
+     * People removed from a call, with who removed them
+     * @method removedUsers
+     * @static
+     * @return {array} of array("userId" => ..., "byUserId" => ...)
+     */
+    static function removedUsers($publisherId, $streamName) {
+        $rows = Streams_Access::select()->where(array(
+            'publisherId' => $publisherId,
+            'streamName' => $streamName,
+            'readLevel' => Streams::$READ_LEVEL['see'],
+            'writeLevel' => Streams::$WRITE_LEVEL['none'],
+            'adminLevel' => Streams::$ADMIN_LEVEL['none']
+        ))->fetchDbRows();
+        $result = array();
+        foreach ($rows as $row) {
+            if ($row->ofUserId) {
+                $result[] = array('userId' => $row->ofUserId, 'byUserId' => $row->grantedByUserId);
+            }
+        }
+        return $result;
+    }
+
+    /**
+     * Let a removed person back in. Needs "manage", and a rank
+     * at least as high as that of whoever removed them.
+     * @method allowBack
+     * @static
+     */
+    static function allowBack($publisherId, $streamName, $byUserId, $userId) {
+        $rank = self::rank($publisherId, $streamName, $byUserId);
+        if ($rank < Streams::$ADMIN_LEVEL['manage']
+        || !self::isRemoved($publisherId, $streamName, $userId)) {
+            throw new Users_Exception_NotAuthorized();
+        }
+        $access = new Streams_Access();
+        $access->publisherId = $publisherId;
+        $access->streamName = $streamName;
+        $access->ofUserId = $userId;
+        $access->retrieve();
+        if ($access->grantedByUserId
+        && $rank < self::rank($publisherId, $streamName, $access->grantedByUserId)) {
+            throw new Users_Exception_NotAuthorized();
+        }
+        $access->remove();
+    }
+
+    /**
      * Gives the user access to WebRTC room (stream of type Media/webrtc) by creating access record in the DB
      * This method is called when user is currently in the waiting room before joining WebRTC room
      * @method admitUserToRoom
@@ -563,7 +691,10 @@ abstract class Media_WebRTC
         $access->publisherId = $publisherId;
         $access->streamName = $streamName;
         $access->ofUserId = $userIdToAdmit;
-        $access->retrieve();
+        if (!$access->retrieve()) {
+            $access->ofContactLabel = '';
+            $access->ofParticipantRole = '';
+        }
         $access->readLevel = Streams::$READ_LEVEL['max'];
         $access->writeLevel = Streams::$WRITE_LEVEL['relate'];
         $access->adminLevel = Streams::$ADMIN_LEVEL['invite'];
@@ -596,8 +727,7 @@ abstract class Media_WebRTC
      * @param {string} $userId user id of participant to whom access will be canceled
      */
     static function cancelAccessToRoom($publisherId, $streamName, $userId) {
-        $webrtcStream = Streams_Stream::fetch(Users::loggedInUser(true)->id, $publisherId, $streamName);
-        if(!$webrtcStream->testAdminLevel('manage')) {
+        if(!self::canRemove($publisherId, $streamName, Users::loggedInUser(true)->id, $userId)) {
             throw new Users_Exception_NotAuthorized();
         }
 

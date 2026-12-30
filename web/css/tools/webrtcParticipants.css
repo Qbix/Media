@@ -442,3 +442,26 @@
     width: 470px;
     max-width: 100%;
 }
+.Media_webrtc_participants-identity-avatar img {
+    display: block;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+}
+ul.Media_webrtc_participants-removed {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    color: #333;
+}
+ul.Media_webrtc_participants-removed li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid #ddd;
+}
+ul.Media_webrtc_participants-removed button {
+    cursor: pointer;
+}

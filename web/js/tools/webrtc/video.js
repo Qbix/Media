@@ -395,6 +395,7 @@
                             });
 
                             let dialog = Q.Dialogs.push({
+                                emoji: '🖥️',
                                 title: Q.getObject("webrtc.settingsPopup.startShareNewWindow", tool.text),
                                 content: dialogContent,
                                 className: 'Media_webrtc_dialog_start_screen_content',

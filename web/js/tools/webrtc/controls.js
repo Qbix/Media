@@ -1062,6 +1062,7 @@
                         isHidden: true,
                         show: function () {
                             this.qbixDialog = Q.Dialogs.push({
+                                emoji: '💬',
                                 title: 'Chat',
                                 content: this.chatBox
                             });
@@ -1339,6 +1340,7 @@
 
                 function show() {
                     let dialog = Q.Dialogs.push({
+						emoji: '💬',
 						title: title,
 						content: _dialogContetntEl,
 						className: 'Media_webrtc_dialog-con-' + dialogType,
@@ -1776,6 +1778,7 @@
                                     var resizeTool = Q.Tool.from(tool.element.firstChild, "Q/resize");
                                     if (resizeTool && resizeTool.state.appliedRecently) return;
                                     Q.Dialogs.push({
+                                        emoji: '👥',
                                         title: Q.getObject("webrtc.participantsPopup.dialogTitle", tool.text),
                                         className: 'Media_webrtc_participants-list',
                                         content: participantsPopupEl,
@@ -2177,6 +2180,7 @@
                             })
 
                             Q.Dialogs.push({
+                                emoji: '✋',
                                 title: tool.text.webrtc.requestSpeakDialog.dialogTitle,
                                 className: 'Media_webrtc_request_speak',
                                 content: dialogCon,

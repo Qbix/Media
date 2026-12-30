@@ -18,7 +18,15 @@
 		"handlersBeforeEvent": {
 			"Q/responseExtras": ["Media/before/Q_responseExtras"],
 			"Streams/close/Media/feed": ["Media/before/Streams_close_Media_feed"],
-			"Streams/close/Media/webrtc/waitingRoom": ["Media/before/Streams_close_Media_webrtc_waitingRoom"]
+			"Streams/close/Media/webrtc/waitingRoom": ["Media/before/Streams_close_Media_webrtc_waitingRoom"],
+			"Streams/message/Media/webrtc/forceDisconnect": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/globalPermissionsAdded": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/globalPermissionsRemoved": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/personalPermissionsAdded": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/personalPermissionsRemoved": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/makeCohost": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/resetPersonalPermissions": ["Media/before/Streams_message_Media_webrtc_control"],
+			"Streams/message/Media/webrtc/addOrRemoveCohost": ["Media/before/Streams_message_Media_webrtc_control"]
 		},
 		"handlersAfterEvent": {
 			"Streams/create/Media/episode": ["Media/after/Streams_create_Media_episode"],
@@ -26,6 +34,7 @@
 			"Streams/create/Media/channel": ["Media/after/Streams_create_Media_channel"],
 			"Streams/relateTo/Streams/chat": ["Media/after/Streams_relateTo_Streams_chat"],
 			"Streams/message/Streams/closed": ["Media/after/Streams_message_Streams_closed"],
+			"Streams/message/Media/webrtc/forceDisconnect": ["Media/after/Streams_message_Media_webrtc_forceDisconnect"],
 			"Communities/community/tabs": ["Media/after/Communities_community_tabs"],
 			"Communities/profile/tabs": ["Media/after/Communities_profile_tabs"],
 			"Db/Row/Users_Contact/saveExecute": ["Media/after/Users_Contact_saveExecute"],
@@ -35,7 +44,7 @@
 			"Streams/message/Streams/leave": ["Media/after/Streams_message_Streams_leave"],
 			"Streams/message/Media/livestream/start": ["Media/after/Streams_message_Media_livestream_start"],
 			"Streams/message/Media/livestream/stop": ["Media/after/Streams_message_Media_livestream_stop"],
-			"Streams/create/Media/gallery": ["Media/after/Streams_create_Media_gallery"],
+			"Streams/create/Media/gallery": ["Media/after/Streams_create_Media_gallery"]
 		},
 		"text": {
 			"Media": {

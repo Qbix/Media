@@ -611,6 +611,7 @@
 					streamName: ps.streamName
 				});
 				Q.Dialogs.push({
+					emoji: '📄',
 					title: this.fields.title,
 					content: element,
 					className: className,

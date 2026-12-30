@@ -249,6 +249,7 @@
             "forceDisconnecting": "You will be disconnected within 5 seconds",
             "forceDisconnectingImmediately": "You were disconnected by a host",
             "youLeftRoom": "You left the room",
+            "removedFromCall": "You were removed from this call",
             "codeCopied": "You left the room",
             "sbBeganFbLive": "{{userName}} began broadcasting this call in Facebook",
             "sbStoppedFbLive": "{{userName}} stopped broadcasting this call in Facebook",
@@ -347,6 +348,10 @@
         "participantsPopup": {
             "dialogTitle": "Participant Settings",
             "disconnect": "Disconnect",
+            "remove": "Remove from call",
+            "removedPerson": "{{name}} was removed",
+            "allowBack": "Let back in",
+            "confirmRemove": "Remove this person from the call? They will not be able to rejoin.",
             "floatingScreens": "Floating Screens",
             "tiledScreens": "Tiled Screens",
             "loudestExceptMe": "Loudest Except Me",

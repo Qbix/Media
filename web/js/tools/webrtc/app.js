@@ -3242,6 +3242,10 @@ Q.Media.WebRTCRoomClient = function app(options){
                 }
             });
 
+            socket.on('Media/webrtc/removed', function (){
+                app.event.dispatch('removed');
+            });
+
             socket.on('Media/webrtc/leave', function (){
                 app.event.dispatch('forceLeave');
             });

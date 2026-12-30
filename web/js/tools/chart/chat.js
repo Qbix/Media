@@ -43,6 +43,7 @@ Q.Tool.define("Media/chart/chat", ["Streams/chat"], function (options) {
         );
 
         Q.Dialogs.push({
+            emoji: '📊',
             title: 'Bar chart',
             className: 'Media_chart_composer_dialog',
             content: $form,
@@ -79,6 +80,7 @@ Q.Tool.define("Media/chart/chat", ["Streams/chat"], function (options) {
         );
 
         Q.Dialogs.push({
+            emoji: '📈',
             title: 'Line chart',
             className: 'Media_chart_composer_dialog',
             content: $form,

@@ -78,6 +78,11 @@
             },
             declareEventsHandlers: function() {
                 var tool = this;
+
+                tool.roomStream.onMessage('Media/webrtc/forceDisconnect').set(function () {
+                    // give the server a moment to record the removal
+                    setTimeout(function () { tool.refreshRemoved(); }, 1000);
+                }, tool);
                 var webrtcSignalingLib = tool.webrtcSignalingLib;
 
                 webrtcSignalingLib.event.on('beforeSwitchRoom', function (e) {
@@ -242,6 +247,7 @@
 
                 function showSetingsTool() {
                     Q.Dialogs.push({
+                        emoji: '⚙️',
                         title: 'Teleconference settings',
                         className: 'Media_manage_webrtc_permissions',
                         content: tool.settingsTool.settingsUI,
@@ -711,6 +717,7 @@
                 listItem.mediaRequestStatusEl = requestStatus;
                 listItem.moreOptionsBtn = participantsMenu;
                 tool.participantsList.push(listItem);
+                tool.refreshRemoved();
 
                 muteAudioBtn.addEventListener('click', function (e) {
                     listItem.toggleAudio(true);
@@ -768,8 +775,6 @@
                             if (msg) {
                                 return console.error(msg);
                             }
-                            var socket = tool.webrtcSignalingLib.socketConnection();
-                            socket.emit('Media/webrtc/putInWaitingRoom', { userId: userId })
                         }, {
                             method: 'post',
                             fields: {
@@ -780,6 +785,29 @@
                         });
 
                         listItem.moreOptionsPopup.hide();
+                    });
+
+                    // the server enforces who may remove whom; this only decides what to offer
+                    var removeFromCall = document.createElement('LI');
+                    removeFromCall.className = 'Media_webrtc_participants-options-remove';
+                    removeFromCall.innerHTML = Q.getObject("webrtc.participantsPopup.remove", tool.text);
+
+                    removeFromCall.addEventListener('click', function () {
+                        listItem.moreOptionsPopup.hide();
+                        Q.confirm(Q.getObject("webrtc.participantsPopup.confirmRemove", tool.text), function (yes) {
+                            if (!yes) {
+                                return;
+                            }
+                            tool.roomStream.post({
+                                type: 'Media/webrtc/forceDisconnect',
+                                content: JSON.stringify({ userId: userId, immediate: true })
+                            }, function (err) {
+                                var msg = Q.firstErrorMessage(err);
+                                if (msg) {
+                                    Q.alert(msg);
+                                }
+                            });
+                        });
                     });
 
                     var makeHost = document.createElement('LI');
@@ -821,6 +849,14 @@
                     }
 
                     function updateMenuItems() {
+                        var theirs = roomParticipant.access;
+                        if (!theirs.isAdmin && (localParticipant.access.isAdmin
+                        || (localParticipant.access.isCohost && !theirs.isCohost))) {
+                            optionsMenuCon.append(removeFromCall);
+                        } else if (removeFromCall.parentElement) {
+                            removeFromCall.parentElement.removeChild(removeFromCall);
+                        }
+
                         if(localParticipant.access.isCohost || localParticipant.access.isAdmin) {
                             optionsMenuCon.append(moveToWaitingRoom);
                         } else {
@@ -857,6 +893,61 @@
                     };
                 }
 
+            },
+            /**
+             * Hosts see who was removed from the call, and can let them back in
+             * @method refreshRemoved
+             */
+            refreshRemoved: function () {
+                var tool = this;
+                var me = tool.webrtcSignalingLib.localParticipant();
+                if (!me || !me.access || !(me.access.isAdmin || me.access.isCohost)) {
+                    return;
+                }
+                var fields = {
+                    publisherId: tool.roomStream.fields.publisherId,
+                    streamName: tool.roomStream.fields.name
+                };
+                Q.req("Media/webrtc", ["removedUsers"], function (err, response) {
+                    if (Q.firstErrorMessage(err, response && response.errors)) {
+                        return;
+                    }
+                    if (!tool.removedListEl) {
+                        tool.removedListEl = document.createElement('UL');
+                        tool.removedListEl.className = 'Media_webrtc_participants-removed';
+                        tool.participantListEl.parentNode.insertBefore(tool.removedListEl, tool.participantListEl.nextSibling);
+                    }
+                    tool.removedListEl.innerHTML = '';
+                    Q.each(response.slots.removedUsers, function (i, removed) {
+                        var li = document.createElement('LI');
+                        var name = document.createElement('SPAN');
+                        var button = document.createElement('BUTTON');
+                        button.type = 'button';
+                        button.textContent = Q.getObject("webrtc.participantsPopup.allowBack", tool.text);
+                        button.addEventListener('click', function () {
+                            Q.req("Media/webrtc", ["allowBack"], function (err, response) {
+                                var msg = Q.firstErrorMessage(err, response && response.errors);
+                                if (msg) {
+                                    return Q.alert(msg);
+                                }
+                                tool.refreshRemoved();
+                            }, {
+                                method: 'post',
+                                fields: Q.extend({userId: removed.userId}, fields)
+                            });
+                        });
+                        Q.Streams.Avatar.get(removed.userId).then(function (avatar) {
+                            name.textContent = Q.getObject("webrtc.participantsPopup.removedPerson", tool.text)
+                                .replace('{{name}}', avatar ? avatar.displayName() : removed.userId);
+                        });
+                        li.appendChild(name);
+                        li.appendChild(button);
+                        tool.removedListEl.appendChild(li);
+                    });
+                }, {
+                    method: 'post',
+                    fields: fields
+                });
             },
             /**
             * Remove item from participants list participants list

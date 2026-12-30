@@ -491,6 +491,7 @@ Q.Media.WebRTC.livestreaming.RecordingPopup = function (tool) {
             var settled = false;
 
             var dialog = Q.Dialogs.push({
+                emoji: '⚠️',
                 title: "Storage quota warning",
                 content: container,
 				className: "Assets_Payment_status",
@@ -885,6 +886,7 @@ Q.Media.WebRTC.livestreaming.RecordingPopup = function (tool) {
                 buttonsCon.appendChild(stopBtn);
 
                 var dialog = Q.Dialogs.push({
+                    emoji: '⚠️',
                     title: "Recording failed to start",
                     content: container,
                     onClose: function () {
@@ -1085,6 +1087,7 @@ Q.Media.WebRTC.livestreaming.RecordingPopup = function (tool) {
 
         getRecordingsBtn.addEventListener('click', function () {
             Q.Dialogs.push({
+                emoji: '📼',
                 title: 'My Recordings',
                 className: 'live-editor-recordings-dialog',
                 content: Q.Tool.setUpElement(

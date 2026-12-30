@@ -182,19 +182,29 @@
         tool.webrtcParticipants = [];
         // get live webrtc stream
         if (tool.isLive()) {
-            Streams.get.force(state.publisherId, "Media/webrtc/live", function (err, stream, extra) {
-                if (err) {
-                    return Q.Error("Media/webrtc/live not found");
+            // the show's call is a Media/webrtc stream related to the show
+            var relationType = Q.getObject("Media.clip.webrtc.relations.main", Q.plugins) || "Media/webrtc/main";
+            Streams.related.force(state.publisherId, state.streamName, relationType, true, {limit: 1}, function (err) {
+                var call = !err && this.relatedStreams && Object.values(this.relatedStreams)[0];
+                if (!call) {
+                    return pipe.fill("webrtc")();
                 }
+                tool.webrtcCall = {
+                    publisherId: call.fields.publisherId,
+                    streamName: call.fields.name
+                };
+                Streams.get.force(call.fields.publisherId, call.fields.name, function (err, stream, extra) {
+                    if (!err) {
+                        tool.webrtcParticipants = Object.keys(Q.getObject("participants", extra) || {});
 
-                tool.webrtcParticipants = Object.keys(Q.getObject("participants", extra) || {});
-
-                // if current user is a guest, switch visualization to "hosts"
-                if (tool.webrtcParticipants.includes(userId)) {
-                    $toolElement.attr("data-visualization", "hosts");
-                }
-                pipe.fill("webrtc")();
-            }, {participants: 100});
+                        // if current user is a guest, switch visualization to "hosts"
+                        if (tool.webrtcParticipants.includes(userId)) {
+                            $toolElement.attr("data-visualization", "hosts");
+                        }
+                    }
+                    pipe.fill("webrtc")();
+                }, {participants: 100});
+            });
         } else {
             pipe.fill("webrtc")();
         }
@@ -457,20 +467,50 @@
                     }
 
                     // for hosts users add cross icon to allow kick guest from webrtc
-                    if (tool.isHost(userId) && !tool.isHost(uId) && isHostsParticipants) {
+                    if (tool.isHost(userId) && !tool.isHost(uId) && isHostsParticipants && tool.webrtcCall) {
                         $this.tool("Q/badge", {
                             tr: {
                                 size: isHostsParticipants && !Q.info.isMobile ? "30px" : "20px",
                                 icon: "{{Q}}/img/close.png",
-                                onClick: function () {
+                                className: "Media_badge_kick",
+                                onClick: function (e) {
+                                    // don't also open their profile
+                                    if (e) {
+                                        e.stopPropagation();
+                                        e.preventDefault();
+                                    }
                                     Q.confirm(tool.text.AreYouSureKick, function (res) {
                                         if (!res) {
                                             return;
                                         }
 
-                                        Q.req('Media/calls', 'manage', null, {
+                                        var call = tool.webrtcCall;
+                                        if (!call) {
+                                            return;
+                                        }
+                                        Q.req('Media/calls', 'manage', function (err, response) {
+                                            var msg = Q.firstErrorMessage(err, response && response.errors);
+                                            if (msg) {
+                                                return Q.alert(msg);
+                                            }
+                                            // disconnects them and keeps them out
+                                            Q.Streams.Message.post(Q.extend({
+                                                type: 'Media/webrtc/forceDisconnect',
+                                                content: JSON.stringify({userId: uId, immediate: true})
+                                            }, call), function (err) {
+                                                var msg = Q.firstErrorMessage(err);
+                                                if (msg) {
+                                                    Q.alert(msg);
+                                                }
+                                            });
+                                        }, {
                                             fields: {
-                                                action: "leave", userId: uId
+                                                action: "leave",
+                                                userId: uId,
+                                                webrtcStreamPublisher: call.publisherId,
+                                                webrtcStreamName: call.streamName,
+                                                eventsStreamPublisher: tool.stream.fields.publisherId,
+                                                eventsStreamName: tool.stream.fields.name
                                             }
                                         });
                                     });

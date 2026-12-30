@@ -254,6 +254,17 @@ WebRTC.listen = function () {
     };
 
     expressApp.post('/Q/webrtc', Webrtc_request_handler);
+
+    // Q_Utils::sendToNode() posts to /Q/node, which dispatches by Q/method.
+    Q.listen().addMethod('Media/webrtc/removeParticipant', function (parsed) {
+        var socketRoom = parsed.publisherId + '_' + String(parsed.streamName).split('/').pop();
+        var sockets = Q.getObject([socketRoom, parsed.userId], Q.plugins.Media.WebRTC.rooms) || {};
+        Object.keys(sockets).forEach(function (id) {
+            sockets[id].emit('Media/webrtc/removed');
+            // the disconnect handler tells everyone else to drop this peer
+            sockets[id].disconnect(true);
+        });
+    });
     
     function Webrtc_request_handler(req, res, next) {
         var parsed = req.body;
@@ -264,6 +275,22 @@ WebRTC.listen = function () {
         || !parsed || !parsed['Q/method']) {
             return next();
         }
+        handleInternal(parsed);
+        return next();
+    }
+
+    // Q_Utils::sendToNode() posts to /Q/node, which dispatches by Q/method.
+    [
+        'Media/webrtc/updateAccess',
+        'Media/webrtc/turnLimitsOnOrOff',
+        'Media/webrtc/updateLimits',
+        'Media/webrtc/putInWaitingRoom',
+        'Media/livestream/reminders'
+    ].forEach(function (method) {
+        Q.listen().addMethod(method, handleInternal);
+    });
+
+    function handleInternal(parsed) {
         switch (parsed['Q/method']) {
             case 'Media/webrtc/updateAccess':
                 var roomId = parsed.roomId;
@@ -303,8 +330,14 @@ WebRTC.listen = function () {
                     for (let userId in WebRTC.rooms[roomId]) {
                         for (let client in WebRTC.rooms[roomId][userId]) {
                             if (Object.prototype.hasOwnProperty.call(WebRTC.rooms[roomId][userId], client)) {
-                                limitsManager.init(WebRTC.rooms[roomId][userId][client], io, roomId).then(function (limitsInfo) {
-                                    WebRTC.rooms[roomId][userId][client].emit('Media/webrtc/limitsTurnedOn', limitsInfo);
+                                // the person may leave before this resolves, so keep the socket
+                                let participantSocket = WebRTC.rooms[roomId][userId][client];
+                                // large-room (limited) allocation is managed separately
+                                if (participantSocket.limitedAtomic || !participantSocket.username) {
+                                    continue;
+                                }
+                                limitsManager.init(participantSocket, io, roomId).then(function (limitsInfo) {
+                                    participantSocket.emit('Media/webrtc/limitsTurnedOn', limitsInfo);
                                 });
                             }
                         }
@@ -334,7 +367,12 @@ WebRTC.listen = function () {
                 break;
             case 'Media/webrtc/updateLimits':
                 var roomId = parsed.roomId;
-                var limits = parsed.limits;
+                var limits = parsed.limits || {};
+                // PHP posts these form-encoded, so they arrive as strings
+                ['video', 'audio', 'minimalTimeOfUsingSlot', 'timeBeforeForceUserToDisconnect'].forEach(function (k) {
+                    limits[k] = (limits[k] == null || limits[k] === '') ? null : Number(limits[k]);
+                });
+                limits.active = !!Number(limits.active);
                 if(!WebRTC.rooms[roomId]) {
                     return;
                 }
@@ -344,7 +382,7 @@ WebRTC.listen = function () {
                     if(room.id == roomId) {
                         let atomic = require('./WebRTC/limitedAtomic').get(room);
                         let newLimits = {
-                            active: true,
+                            active: limits.active,
                             audio: limits.audio,
                             video: limits.video,
                             screen: limits.screen,
@@ -385,14 +423,14 @@ WebRTC.listen = function () {
                 }
 
                 break;
-            case 'Media/webrtc/forceDisconnect':
-                break;
             case 'Media/webrtc/putInWaitingRoom':
                 Q.plugins.Media.WebRTC.putInWaitingRoom({
                     roomPublisherId: parsed.roomPublisherId,
                     userId: parsed.userId,
                     roomId: parsed.roomId,
                     soocketRoomId: parsed.soocketRoomId,
+                }).catch(function (e) {
+                    console.log('Media/webrtc/putInWaitingRoom:', e);
                 });
                 break;
             case 'Media/livestream/reminders':
@@ -410,7 +448,6 @@ WebRTC.listen = function () {
             default:
                 break;
         }
-        return next();
     }
 
     require('./WebRTC/streaming')(io);

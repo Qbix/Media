@@ -223,6 +223,7 @@ Q.page("Media/meeting", function () {
 
         /* setTimeout(function () {
             Q.Dialogs.push({
+                emoji: '📅',
                 title: 'Teleconference scheduler',
                 className: '',
                 content: Q.Tool.setUpElement('div', 'Media/webrtc/scheduler', Q.extend({}, {}, {

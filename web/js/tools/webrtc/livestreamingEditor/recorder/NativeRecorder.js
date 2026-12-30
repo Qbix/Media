@@ -122,6 +122,7 @@ Q.Media.WebRTC.livestreaming.NativeRecorder = function (options) {
         }
 
         _lowQuotaDialog = Q.Dialogs.push({
+            emoji: '⚠️',
             title: "Storage quota warning",
             content: container,
             onClose: function () {

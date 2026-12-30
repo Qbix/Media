@@ -145,6 +145,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
         });
 
         Q.Dialogs.push({
+            emoji: '🃏',
             title: card.title,
             className: 'Media_card_composer_dialog',
             content: $form,

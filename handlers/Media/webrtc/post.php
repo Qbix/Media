@@ -384,6 +384,17 @@ function Media_webrtc_post($params = array())
         ));
     
         return Q_Response::setSlot("resetPersonalPermissions", $newAccess);
+    } else if(Q_Request::slotName('removedUsers') || Q_Request::slotName('allowBack')) {
+        $streamName = Q::ifset($params, 'streamName', null);
+        $publisherId = Q::ifset($params, 'publisherId', null);
+        if (Q_Request::slotName('allowBack')) {
+            Media_WebRTC::allowBack($publisherId, $streamName, $loggedInUserId, Q::ifset($params, 'userId', null));
+            return Q_Response::setSlot("allowBack", 'done');
+        }
+        if (Media_WebRTC::rank($publisherId, $streamName, $loggedInUserId) < Streams::$ADMIN_LEVEL['manage']) {
+            throw new Users_Exception_NotAuthorized();
+        }
+        return Q_Response::setSlot("removedUsers", Media_WebRTC::removedUsers($publisherId, $streamName));
     } else if(Q_Request::slotName('addOrRemoveCohost')) {
         $streamName = Q::ifset($params, 'streamName', null);
         $publisherId = Q::ifset($params, 'publisherId', null);
@@ -712,6 +723,11 @@ function Media_webrtc_post($params = array())
                 if(count($invites) !== 0) {
                     $invite = reset($invites); 
                 }
+            }
+
+            // an invite link must not let a removed person back in
+            if (Media_WebRTC::isRemoved($webrtcStream->publisherId, $webrtcStream->name, Users::loggedInUser(true)->id)) {
+                throw new Exception("You were removed from this call");
             }
 
             if(!empty($invite->fields['userId'])) {

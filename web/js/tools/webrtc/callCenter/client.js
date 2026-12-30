@@ -235,6 +235,7 @@
                 )
 
                 Q.Dialogs.push({
+					emoji: '📞',
 					title: title,
 					content: dialogContentCon,
 					className: 'media-callcenter-c-waiting',
@@ -264,6 +265,7 @@
                 dialogContentCon.appendChild(chatCon);
 
                 Q.Dialogs.push({
+					emoji: '📞',
 					title: title,
 					content: dialogContentCon,
 					className: 'media-callcenter-c-waiting',

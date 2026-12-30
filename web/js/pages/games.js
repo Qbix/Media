@@ -34,6 +34,7 @@ Q.page("Media/games", function () {
                 elementToShowIn.style.minHeight = '360px';
                
                 Q.Dialogs.push({
+                    emoji: '📁',
                     title: 'File Manager',
                     content: elementToShowIn,
                     onActivate: function () {

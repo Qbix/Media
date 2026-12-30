@@ -369,6 +369,7 @@
 			linkRow(text.StandaloneLink || "Standalone player link", tool.standaloneUrl);
 
 			var dialog = Q.Dialogs.push({
+				emoji: '🎉',
 				title: text.PublishedTitle || "Video published",
 				className: "Media_videoUpload_publishedDialog",
 				content: $content[0],

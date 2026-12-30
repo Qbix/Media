@@ -951,6 +951,7 @@
                     }
 
                     Q.Dialogs.push({
+                        emoji: '⏰',
                         title: 'Set Reminders',
                         className: 'Media_webrtc_devices_dialog',
                         content: remindersContainer,
