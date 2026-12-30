@@ -47,6 +47,8 @@ This is a make-before-break route change, not playback-rate adjustment or time s
 
 Microphone, camera, and display grants are independently budgeted. A missing `limits.screen` value defaults to the video budget; `0` disables display sharing. Queued display capture remains local until the server grant and matching topology arrive. Optional camera previews and frozen recent-speaker frames require explicit participant consent; screen frames are never retained.
 
+A message of a type that the page does not know is ignored. The types that reach the room's event bus are `screensharingStarting`, `screensharingFailed`, `afterCamerasToggle` and `presence` (small numbers about the person's attention, sent by the Calendars plugin to the people who run an event).
+
 ### Livestreaming
 
 `Media/webrtc/livestream` streams represent a broadcast layer on top of a WebRTC room. `Media_Livestream::createOrUpdateLivestreamStream()` creates the livestream stream and relates it to the WebRTC room via `Media/webrtc/livestream` relation type.

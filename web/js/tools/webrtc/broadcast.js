@@ -1525,7 +1525,7 @@ window.WebRTCWebcastClient = function (options) {
                 return;
             }
             data = JSON.parse(data);
-            if (data.type == 'screensharingStarting' || /*data.type == 'screensharingStarted' ||*/ data.type == 'screensharingFailed' || data.type == 'afterCamerasToggle') {
+            if (data.type == 'screensharingStarting' || /*data.type == 'screensharingStarted' ||*/ data.type == 'screensharingFailed' || data.type == 'afterCamerasToggle' || data.type == 'presence') {
                 log('processDataTrackMessage', data.type)
                 app.event.dispatch(data.type, { content: data.content != null ? data.content : null, participant: participant });
             } else if (data.type == 'trackIsBeingAdded') {
