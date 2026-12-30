@@ -671,6 +671,25 @@
                 // enough room that it only ever acts as a safety ceiling.
                 cardEl.style.maxWidth = '10000px';
 
+                // cards.css separately caps the actual rendered content --
+                // not cardEl, but the nested .Q_card/.Q_chart element
+                // itself ('.Media_presentation_card_screen .Q_card,
+                // .Media_presentation_chart_screen .Q_chart { max-width:
+                // min(900px, 100%); width: fit-content; }') -- with its
+                // own independent fit-content + cap, same shape as cardEl's
+                // but UNRELATED to it. Leaving that one in place while only
+                // lifting cardEl's reproduces the exact gap this function's
+                // comment above already describes: once cardEl's own cap is
+                // lifted, its fit-content sizing is free to balloon well
+                // past what the still-900px-capped inner element actually
+                // renders at (observed: an 1184px-wide invisible cardEl
+                // around a 900px-wide visible comparison card) -- a correct
+                // scale() gets computed from cardEl's now-wrong natural
+                // size and visibly leaves dead space around the card. Lift
+                // this cap too, so both agree on the same true natural size.
+                var innerCapped = /** @type {HTMLElement} */ (cardEl.querySelector('.Q_card, .Q_chart'));
+                if (innerCapped) innerCapped.style.maxWidth = '10000px';
+
                 // Measuring right here would be too early for a card type
                 // whose own content renders asynchronously (e.g. a nested
                 // tool activation or template render inside cardEl that

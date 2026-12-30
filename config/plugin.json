@@ -223,6 +223,14 @@
 					}
 				}
 			},
+			"Media/card/stat":       { "emoji": "📊", "create": true },
+			"Media/card/glossary":   { "emoji": "📖", "create": true },
+			"Media/card/quote":      { "emoji": "💬", "create": true },
+			"Media/card/profile":    { "emoji": "👤", "create": true },
+			"Media/card/article":    { "emoji": "📰", "create": true },
+			"Media/card/comparison": { "emoji": "⚖️", "create": true },
+			"Media/chart/bar":       { "emoji": "📊", "create": true },
+			"Media/chart/line":      { "emoji": "📈", "create": true },
 			"Streams/chat": {
 				"emoji": "💬",
 				"create": true,
