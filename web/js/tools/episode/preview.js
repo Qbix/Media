@@ -613,7 +613,7 @@
 
 	Q.Template.set("Media/episode/largeThumbCard", `
 <div class="Media_episode_largeThumbCard">
-    <div class="Media_episode_largeThumbCard_thumb"
+    <div class="Media_episode_largeThumbCard_thumb {{thumbClass}}"
          style="background-image: url({{iconURL}});">
         {{#if duration}}
         <span class="Media_episode_largeThumbCard_duration">{{duration}}</span>

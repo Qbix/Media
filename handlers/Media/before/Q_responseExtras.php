@@ -28,6 +28,7 @@ function Media_before_Q_responseExtras() {
 	Q_Response::setScriptData("Q.plugins.Media.channel.allowFollow", Q_Config::get("Media", "channel", "allowFollow", false));
 	Q_Response::setScriptData("Q.plugins.Media.channel.showParticipants", Q_Config::get("Media", "channel", "showParticipants", true));
 	Q_Response::setScriptData("Q.plugins.Media.channel.previewLayout", Q_Config::get("Media", "channel", "previewLayout", "default"));
+	Q_Response::setScriptData("Q.plugins.Media.uploading.fee", Q_Config::get("Media", "uploading", "fee", array()));
 
 	// collect user id's with label Users/hosts
 	$hosts = Users_Contact::select()->where(array(

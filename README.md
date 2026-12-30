@@ -27,11 +27,15 @@ The browser `topology` option accepts `"auto"`, `"mesh"`, or `"limited"`. `"auto
 | Mode | Activation | Media topology |
 |---|---|---|
 | Ordinary mesh | Room is not in `Media.webrtc.limitedTestRooms`; use `"auto"` or `"mesh"` | Existing participant mesh and allocator |
-| Limited shared tree | Room is in `limitedTestRooms`, has active finite limits, and clients use `"limited"` | Stable fanout-three membership tree plus direct links among active publishers |
+| Limited shared tree | **Limited mode** is ticked in the room's Limits settings (`limits.limitedMode`), or the room is in `limitedTestRooms`; slot limits are on. Clients use `"auto"` or `"limited"` | Stable fanout-three membership tree plus direct links among active publishers |
 | Limited direct fallback | Also place the room in `limitedDirectRooms` | Each active publisher sends directly to room members; no relay tree |
 | Peer-to-peer webcast | `WebRTCWebcastClient` with publisher/receiver roles | One program distributed through the webcast donor tree |
 
 There is no ring mode. Limited tree rooms reuse the same donor planner as webcast. The stable membership backbone is independent of who currently has a microphone, camera, or screen grant, so speaker promotion does not rebuild the audience tree. Joins, departures, and failed links are repaired without creating a full participant mesh. In a healthy balanced tree, propagation depth grows logarithmically; failures or blocked links can require deeper repair paths.
+
+A room keeps the topology it started with until everyone has left it, so turning limited mode on or off in the room settings applies the next time the room starts.
+
+Slots are always time-limited: when someone is waiting, the longest holder keeps the slot for at least `minimalTimeOfUsingSlot`, then gets `timeBeforeForceUserToDisconnect` to finish before the slot is taken away. A `limits.timeLimits` value saved by older settings forms is ignored.
 
 Limited mode is deliberately gated as a controlled-test mode. The server requires protocol 5, active finite audio/video limits, content read access, a single locked topology for the active room, and no more than 20 admitted members. Server-authoritative allocator grants—not browser media-enabled notifications—decide which sources may enter the topology.
 
@@ -177,7 +181,7 @@ Configuration room lists use the signaling key `${publisherId}_${roomId}`, shown
 }
 ```
 
-`limitedDirectRooms`, `limitedPreviewRooms`, and `limitedStagePreserveDelay` only refine rooms already admitted through `limitedTestRooms`. `limitedPreviewRooms` permits at most one extra consented transition camera preview; omit it when the configured video limit must remain strict. `limitedShadowRooms` observes eligible ordinary rooms for diagnostics without replacing their mesh transport.
+`limitedDirectRooms`, `limitedPreviewRooms`, and `limitedStagePreserveDelay` only refine rooms already in limited mode (through the room setting or `limitedTestRooms`). `limitedPreviewRooms` permits at most one extra consented transition camera preview; omit it when the configured video limit must remain strict. `limitedShadowRooms` observes eligible ordinary rooms for diagnostics without replacing their mesh transport.
 
 ## Controlled-test Installation and Verification
 

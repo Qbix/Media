@@ -13,6 +13,94 @@ use Twilio\Rest\Client;
  */
 abstract class Media_WebRTC
 {
+    /**
+     * Unique random code of the room, used in its short URL: {{baseUrl}}/meeting/abc-defg-hij (see meetingUrl).
+     * The code is the token of one general invite (no userId, no access levels) to the room stream: invite tokens
+     * are globally unique, while a room is identified by publisherId + stream name. Following the code URL doesn't
+     * grant any access by itself: people who can't join the room go to the waiting room (see Media/webrtc post).
+     * The code is created once and stored in the stream's "meetingCode" attribute.
+     * @method meetingCode
+     * @static
+     * @param {Streams_Stream} $stream Room stream (Media/webrtc)
+     * @param {boolean} [$create=true] Create the code if the room has none and the logged-in user can invite to the room
+     * @return {string|null} The code (10 letters) or null
+     */
+    static function meetingCode($stream, $create = true) {
+        $code = $stream->getAttribute('meetingCode', null);
+        if ($code || !$create) {
+            return $code ? $code : null;
+        }
+        $user = Users::loggedInUser(false);
+        if (!$user || ($user->id != $stream->publisherId && !$stream->testAdminLevel('invite'))) {
+            return null;
+        }
+        $code = Streams::db()->uniqueId(Streams_Invite::table(), 'token', null, array(
+            'length' => 10,
+            'characters' => 'abcdefghijklmnopqrstuvwxyz'
+        ));
+        $stream->invite(array('token' => $code), array(
+            'appUrl' => Q_Uri::url("Media/meeting")
+        ));
+        $stream->setAttribute('meetingCode', $code);
+        $stream->changed();
+        $stream->save();
+        return $code;
+    }
+
+    /**
+     * Short URL of the room
+     * @method meetingUrl
+     * @static
+     * @param {string} $code Code returned by meetingCode
+     * @return {string}
+     */
+    static function meetingUrl($code) {
+        return Q_Uri::url("Media/meeting code=" . self::formatMeetingCode($code));
+    }
+
+    /**
+     * Formats the code for showing in URL: abcdefghij -> abc-defg-hij
+     * @method formatMeetingCode
+     * @static
+     * @param {string} $code
+     * @return {string}
+     */
+    static function formatMeetingCode($code) {
+        if (strlen($code) != 10) {
+            return $code;
+        }
+        return substr($code, 0, 3) . '-' . substr($code, 3, 4) . '-' . substr($code, 7);
+    }
+
+    /**
+     * Code from URL (abc-defg-hij, ABC DEFG HIJ etc.) -> code as stored (abcdefghij)
+     * @method normalizeMeetingCode
+     * @static
+     * @param {string} $code
+     * @return {string}
+     */
+    static function normalizeMeetingCode($code) {
+        return preg_replace('/[^a-z]/', '', strtolower((string)$code));
+    }
+
+    /**
+     * Finds the room by its code
+     * @method fetchByMeetingCode
+     * @static
+     * @param {string} $code Code in any format accepted by normalizeMeetingCode
+     * @return {Streams_Invite|null} The general invite of the room (publisherId, streamName, invitingUserId), or null
+     */
+    static function fetchByMeetingCode($code) {
+        $code = self::normalizeMeetingCode($code);
+        if (strlen($code) != 10) {
+            return null;
+        }
+        $invite = Streams_Invite::fromToken($code);
+        if (!$invite || !empty($invite->userId) || strpos($invite->streamName, 'Media/webrtc/') !== 0) {
+            return null;
+        }
+        return $invite;
+    }
 
     /**
      * Creates or joins a room
@@ -96,17 +184,21 @@ abstract class Media_WebRTC
                 throw new Q_Exception_RequiredField(array('field' => 'meetingParams'));
             }
 
-            if(is_array($meetingParams['accessType'])) {
-                $accessLevels = array_merge(['readLevel' => 10, 'writeLevel' => 0, 'adminLevel' => 0], $meetingParams['accessType']);
+            $newRoomAccessType = Q::ifset($meetingParams, 'accessType', 'trusted');
+            if(is_array($newRoomAccessType)) {
+                $accessLevels = array_merge(['readLevel' => 10, 'writeLevel' => 0, 'adminLevel' => 0], $newRoomAccessType);
             } else {
-                $accessLevels = $meetingParams['accessType'] == 'trusted' ? ['readLevel' => 10, 'writeLevel' => 0, 'adminLevel' => 0] : ['readLevel' => 40, 'writeLevel' => 23, 'adminLevel' => 20];
+                $accessLevels = $newRoomAccessType == 'trusted' ? ['readLevel' => 10, 'writeLevel' => 0, 'adminLevel' => 0] : ['readLevel' => 40, 'writeLevel' => 23, 'adminLevel' => 20];
             }
 
-            $webrtcStream = Media_WebRTC::getOrCreateRoomStream(Users::loggedInUser(true)->id, null, false, $accessLevels, null);
+            $webrtcStream = Media_WebRTC::getOrCreateRoomStream(Users::loggedInUser(true)->id, null, false, $accessLevels, ['mic', 'camera', 'screen']);
             $publisherId = $webrtcStream->fields['publisherId'];
             $streamName = $webrtcStream->fields['name'];
         }
-        if (array_key_exists('endTimeTs', $meetingParams)) {
+        if (!is_array($meetingParams)) {
+            $meetingParams = [];
+        }
+        if (array_key_exists('startTimeTs', $meetingParams)) {
             $webrtcStream->setAttribute('scheduledStartTime', $meetingParams['startTimeTs']);
         }
         if (array_key_exists('endTimeTs', $meetingParams)) {
@@ -126,7 +218,8 @@ abstract class Media_WebRTC
             $webrtcStream->title = $meetingParams['topic'];
         }
 
-        if($meetingParams['accessType'] == 'trusted') {
+        $accessType = Q::ifset($meetingParams, 'accessType', null);
+        if($accessType == 'trusted') {
             $webrtcStream->adminLevel = 0;
             $webrtcStream->writeLevel = 0;
             $webrtcStream->readLevel = 0;
@@ -142,7 +235,7 @@ abstract class Media_WebRTC
                 }
                 self::admitUserToRoom($publisherId, $streamName, null, $participant->fields['userId']);
             }
-        } else if($meetingParams['accessType'] == 'open') {
+        } else if($accessType == 'open') {
             $webrtcStream->readLevel = Streams::$READ_LEVEL['max'];
             $webrtcStream->writeLevel = Streams::$WRITE_LEVEL['relate'];
             $webrtcStream->adminLevel = Streams::$ADMIN_LEVEL['invite'];
@@ -214,11 +307,16 @@ abstract class Media_WebRTC
             }
         }
 
-        if(filter_var($meetingParams['scheduleLivestream'], FILTER_VALIDATE_BOOLEAN) === true) {
+        if(filter_var(Q::ifset($meetingParams, 'scheduleLivestream', false), FILTER_VALIDATE_BOOLEAN) === true) {
             $response['livestreamStream'] = Media_Livestream::createOrUpdateLivestreamStream($publisherId, $streamName, !is_null($meetingParams['startTimeTs']) && !empty($meetingParams['startTimeTs']) ? $meetingParams['startTimeTs'] / 1000 : null);
         }
 
         $response['webrtcStream'] = $webrtcStream;
+        $meetingCode = self::meetingCode($webrtcStream);
+        if ($meetingCode) {
+            $response['meetingCode'] = $meetingCode;
+            $response['meetingUrl'] = self::meetingUrl($meetingCode);
+        }
 
         return $response;
     }

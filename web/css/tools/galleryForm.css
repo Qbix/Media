@@ -1,0 +1,472 @@
+/* Media/galleryForm — title/description/categories/price/visibility form,
+   shared by Media/galleryUpload and Media/galleryEdit. Same card design as
+   Media/episodeForm's own redesign (episodeForm.css), trimmed to what a
+   static photo gallery actually needs (single flat price, no per-minute/
+   teaser-checkbox fields -- a gallery's teaser is a per-photo flag set in
+   the album editor instead). Design tokens duplicated rather than shared
+   across stylesheets -- see videoUpload.css's own note on why. */
+.Media_galleryForm_tool {
+	--gf-bg: #f4f3f8;
+	--gf-card: #ffffff;
+	--gf-card-2: #f1f0f5;
+	--gf-line: #e3e1ea;
+	--gf-line-2: #d7d4e0;
+	--gf-hover: #ececf2;
+	--gf-text: #1c1b22;
+	--gf-text-2: #2a2833;
+	--gf-muted: #6b687a;
+	--gf-faint: #948fa0;
+	--gf-accent: #ff6b7d;
+	--gf-accent-hover: #ff8594;
+	--gf-accent-ink: #24070d;
+	--gf-link: #d6335f;
+	--gf-link-hover: #b91f49;
+	--gf-err: #c0392b;
+	--gf-radius: 12px;
+
+	width: 100%;
+	font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+	color: var(--gf-text);
+	-webkit-font-smoothing: antialiased;
+	color-scheme: light;
+}
+.Media_galleryForm_tool *,
+.Media_galleryForm_tool *::before,
+.Media_galleryForm_tool *::after { box-sizing: border-box; }
+
+@media (prefers-color-scheme: dark) {
+	.Media_galleryForm_tool {
+		--gf-bg: #0e0d12;
+		--gf-card: #17161d;
+		--gf-card-2: #1b1a22;
+		--gf-line: #25232e;
+		--gf-line-2: #2c2a36;
+		--gf-hover: #1f1e27;
+		--gf-text: #f3f1f7;
+		--gf-text-2: #e4e1ec;
+		--gf-muted: #a7a3b5;
+		--gf-faint: #8a8699;
+		--gf-link: #ff8f9c;
+		--gf-link-hover: #ffb3bc;
+		--gf-err: #ff8a80;
+		color-scheme: dark;
+	}
+}
+
+/* ---------- Layout: left card (fields) | right card (cover + links) ---------- */
+.Media_galleryForm_tool {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 280px;
+	align-items: start;
+	column-gap: 32px;
+}
+.Media_galleryForm_columns { display: contents; }
+
+.Media_galleryForm_left {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+	background: var(--gf-card);
+	border: 1px solid var(--gf-line);
+	border-radius: 20px;
+	padding: 32px;
+}
+.Media_galleryForm_right {
+	max-width: none;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	background: var(--gf-card);
+	border: 1px solid var(--gf-line);
+	border-radius: 20px;
+	padding: 16px 16px 22px;
+}
+
+/* ---------- Labels / text fields ---------- */
+.Media_galleryForm_label {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	font-size: 14px;
+	color: var(--gf-text);
+}
+.Media_galleryForm_label > span {
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+.Media_galleryForm_title,
+.Media_galleryForm_description,
+.Media_galleryForm_priceGallery,
+.Media_galleryForm_tool .Streams_interests_filter_input {
+	width: 100%;
+	height: 48px;
+	margin: 0;
+	padding: 0 16px;
+	border: 1px solid var(--gf-line-2);
+	border-radius: var(--gf-radius);
+	background-color: var(--gf-bg) !important;
+	color: var(--gf-text) !important;
+	font: inherit;
+	font-size: 15px;
+	box-shadow: none;
+	outline: none;
+	transition: border-color .15s, box-shadow .15s;
+}
+.Media_galleryForm_description {
+	height: auto;
+	min-height: 104px;
+	padding: 14px 16px;
+	line-height: 1.5;
+	resize: vertical;
+}
+.Media_galleryForm_title:focus,
+.Media_galleryForm_description:focus,
+.Media_galleryForm_priceGallery:focus,
+.Media_galleryForm_tool .Streams_interests_filter_input:focus {
+	border-color: var(--gf-accent);
+	box-shadow: 0 0 0 4px rgba(255, 107, 125, .16);
+}
+.Media_galleryForm_tool input::placeholder,
+.Media_galleryForm_tool textarea::placeholder { color: var(--gf-faint); }
+.Media_galleryForm_tool input:-webkit-autofill,
+.Media_galleryForm_tool textarea:-webkit-autofill {
+	-webkit-text-fill-color: var(--gf-text);
+	-webkit-box-shadow: 0 0 0 1000px var(--gf-bg) inset;
+	transition: background-color 9999s ease-in-out 0s;
+}
+
+/* ---------- Visibility ---------- */
+.Media_galleryForm_visibilityLabel { gap: 10px; padding-top: 4px; }
+.Media_galleryForm_visibility {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.Media_galleryForm_visibilityOption {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 10px;
+	row-gap: 2px;
+	padding: 10px 14px;
+	border: 1px solid var(--gf-line-2);
+	border-radius: var(--gf-radius);
+	cursor: pointer;
+	transition: border-color .15s, background-color .15s;
+}
+.Media_galleryForm_visibilityOption:has(input:checked) {
+	border-color: var(--gf-accent);
+	background: rgba(255, 107, 125, .08);
+}
+.Media_galleryForm_visibilityOption input {
+	grid-row: 1 / span 2;
+	margin: 3px 0 0;
+	accent-color: var(--gf-accent);
+}
+.Media_galleryForm_visibilityOptionTitle {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--gf-text);
+}
+.Media_galleryForm_visibilityOptionDesc {
+	font-size: 13px;
+	color: var(--gf-muted);
+	line-height: 1.4;
+}
+
+/* ---------- Categories (Streams/interests) ---------- */
+.Media_galleryForm_categoriesLabel {
+	gap: 14px;
+	padding-top: 24px;
+	border-top: 1px solid var(--gf-line);
+	margin-top: 4px;
+}
+.Media_galleryForm_categories {
+	height: auto;
+	overflow: visible;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.Media_galleryForm_tool .Streams_interests_filter { position: relative; margin: 0; padding: 0; }
+.Media_galleryForm_tool .Streams_interests_filter_input {
+	padding-left: 44px;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238a8699' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-3.5-3.5'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: 16px center;
+	background-size: 18px 18px;
+}
+.Media_galleryForm_tool .Streams_interests_filter .Q_placeholder {
+	position: absolute;
+	left: 45px;
+	top: 0;
+	height: 48px;
+	line-height: 48px;
+	margin: 0;
+	padding: 0;
+	font-size: 15px;
+	font-style: normal;
+	color: var(--gf-faint);
+	pointer-events: none;
+	background: none;
+}
+.Media_galleryForm_tool .Streams_interests_container {
+	height: 220px;
+	overflow-y: auto;
+	padding: 8px 16px 16px;
+	border: 1px solid var(--gf-line);
+	border-radius: 14px;
+	background: var(--gf-bg);
+	scrollbar-width: thin;
+	scrollbar-color: var(--gf-line-2) transparent;
+}
+.Media_galleryForm_tool .Q_expandable_tool { margin: 0; padding: 0; border: 0; background: none; }
+.Media_galleryForm_tool .Q_expandable_tool + .Q_expandable_tool { border-top: 1px solid var(--gf-line); }
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title,
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title.Q_expanded {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	padding: 12px 0;
+	min-height: 0;
+	border: 0;
+	background: none;
+	box-shadow: none;
+	color: var(--gf-muted);
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	cursor: pointer;
+	user-select: none;
+}
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title:hover,
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title.Q_expanded { color: var(--gf-text-2); }
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title img { display: none; }
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title .Streams_interests_category_title { order: 1; flex: 1 1 auto; }
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title .Q_expandable_count {
+	order: 2;
+	min-width: 22px;
+	height: 22px;
+	padding: 0 7px;
+	border-radius: 999px;
+	background: var(--gf-accent);
+	color: var(--gf-accent-ink);
+	font-size: 12px;
+	line-height: 22px;
+	text-align: center;
+}
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title .Q_expandable_count:empty { display: none; }
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title::after {
+	content: "";
+	order: 3;
+	flex: 0 0 auto;
+	width: 14px;
+	height: 14px;
+	background: currentColor;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+	        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+	transform: rotate(-90deg);
+	transition: transform .15s;
+}
+.Media_galleryForm_tool .Q_expandable_tool h2.Q_expandable_title.Q_expanded::after { transform: none; }
+.Media_galleryForm_tool .Q_expandable_content {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 2px 0 14px;
+	margin: 0;
+}
+.Media_galleryForm_tool .Streams_interest_sep { display: none; }
+.Media_galleryForm_tool .Streams_interest_title {
+	display: inline-flex;
+	align-items: center;
+	height: 36px;
+	margin: 0;
+	padding: 0 14px;
+	border: 1px solid var(--gf-line-2);
+	border-radius: 999px;
+	background: var(--gf-card-2);
+	color: var(--gf-text-2);
+	font: inherit;
+	font-size: 14px;
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: border-color .15s, background-color .15s, color .15s;
+}
+.Media_galleryForm_tool .Streams_interest_title:hover { border-color: var(--gf-accent); }
+.Media_galleryForm_tool .Streams_interest_title.Q_selected {
+	background: var(--gf-accent);
+	border-color: var(--gf-accent);
+	color: var(--gf-accent-ink);
+	font-weight: 600;
+}
+.Media_galleryForm_tool .Streams_interests_unlisted { margin: 0; padding: 0; background: none; }
+.Media_galleryForm_tool .Streams_interests_unlisted:not(:empty) { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- Price ---------- */
+.Media_galleryForm_priceLabel {
+	position: relative;
+	padding-top: 24px;
+	border-top: 1px solid var(--gf-line);
+	margin-top: 4px;
+}
+.Media_galleryForm_priceGallery { padding-right: 84px; -moz-appearance: textfield; }
+.Media_galleryForm_priceGallery::-webkit-outer-spin-button,
+.Media_galleryForm_priceGallery::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.Media_galleryForm_priceLabel::after {
+	content: "credits";
+	position: absolute;
+	right: 16px;
+	bottom: 0;
+	height: 48px;
+	line-height: 48px;
+	font-size: 14px;
+	color: var(--gf-muted);
+	pointer-events: none;
+}
+
+/* ---------- Footer ---------- */
+/* Now the last child inside .Media_galleryForm_left itself (not a separate
+   full-width row below both columns) -- its own top spacing comes from
+   .Media_galleryForm_left's flex `gap`, so no margin-top is needed here on
+   top of that. */
+.Media_galleryForm_footer {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 12px;
+	padding-top: 20px;
+	border-top: 1px solid var(--gf-line);
+}
+.Media_galleryForm_error {
+	flex: 1 1 auto;
+	font-size: 13px;
+	color: var(--gf-err);
+	text-align: left;
+}
+.Q_button.Media_galleryForm_delete,
+.Media_galleryForm_delete {
+	flex: 0 0 auto;
+	margin-right: auto;
+	height: 48px;
+	padding: 0 20px;
+	border: 1px solid var(--gf-err) !important;
+	border-radius: var(--gf-radius) !important;
+	background: transparent !important;
+	background-image: none !important;
+	box-shadow: none !important;
+	color: var(--gf-err) !important;
+	font: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	text-shadow: none;
+	cursor: pointer;
+	transition: background-color .15s, color .15s;
+}
+.Media_galleryForm_delete:hover { background: var(--gf-err) !important; color: #fff !important; }
+.Media_galleryForm_delete:disabled { opacity: .5; cursor: default; }
+.Q_button.Media_galleryForm_save,
+.Media_galleryForm_save {
+	flex: 0 0 auto;
+	height: 48px;
+	margin: 0;
+	padding: 0 28px;
+	border: 0 !important;
+	border-radius: var(--gf-radius) !important;
+	background: var(--gf-accent) !important;
+	background-image: none !important;
+	box-shadow: none !important;
+	color: var(--gf-accent-ink) !important;
+	font: inherit;
+	font-size: 15px;
+	font-weight: 600;
+	text-shadow: none;
+	cursor: pointer;
+	transition: background-color .15s;
+}
+.Media_galleryForm_save:hover { background: var(--gf-accent-hover) !important; }
+.Media_galleryForm_save:disabled { opacity: .6; cursor: default; }
+
+/* ---------- Right card: cover + links ---------- */
+.Media_galleryForm_cover {
+	display: block;
+	width: 100%;
+	aspect-ratio: 1 / 1;
+	object-fit: cover;
+	border-radius: 14px;
+	background: var(--gf-bg);
+	cursor: pointer;
+}
+.Media_galleryForm_changeCoverHint {
+	font-size: 12px;
+	color: var(--gf-muted);
+	text-align: center;
+	margin: -6px 0 2px;
+}
+.Media_galleryForm_linkRow {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 0 6px;
+}
+.Media_galleryForm_onSiteRow {
+	padding-top: 18px;
+	border-top: 1px solid var(--gf-line);
+	margin: 0 6px;
+	padding-left: 0;
+	padding-right: 0;
+}
+.Media_galleryForm_linkLabel {
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--gf-muted);
+}
+.Media_galleryForm_linkValue {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 44px;
+	padding: 0 4px 0 14px;
+	border: 1px solid var(--gf-line);
+	border-radius: var(--gf-radius);
+	background: var(--gf-bg);
+}
+.Media_galleryForm_link {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 14px;
+	color: var(--gf-link);
+	text-decoration: none;
+}
+.Media_galleryForm_link:hover { color: var(--gf-link-hover); }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 960px) {
+	.Media_galleryForm_tool {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.Media_galleryForm_right { order: -1; margin-bottom: 20px; }
+}
+@media (max-width: 640px) {
+	.Media_galleryForm_left { padding: 20px 16px; border-radius: 16px; }
+	.Media_galleryForm_right { border-radius: 16px; }
+	.Media_galleryForm_save { width: 100%; }
+	.Media_galleryForm_footer { flex-wrap: wrap; }
+	.Media_galleryForm_delete { width: 100%; margin-right: 0; order: 3; }
+	.Media_galleryForm_error { order: 1; width: 100%; }
+	.Media_galleryForm_save { order: 2; }
+}

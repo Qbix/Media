@@ -12,6 +12,27 @@
 abstract class Media
 {
 	/**
+	 * The default title for a user's own Media/channel/main stream, used
+	 * (instead of config/streams.json's static "My Clips") whenever that
+	 * stream is created for the first time, so a brand-new channel starts
+	 * out looking personalized rather than generic. Only ever applies at
+	 * creation time -- every Media/channel/main creation path in this
+	 * plugin goes through Streams::fetchOneOrCreate()/Streams::create(),
+	 * which never touches an already-existing stream's fields, so this
+	 * has no effect on a channel whose title has already been set (either
+	 * by this same default on a previous creation, or by the owner
+	 * renaming it since).
+	 * @method channelDefaultTitle
+	 * @param {string} $userId
+	 * @return {string}
+	 */
+	static function channelDefaultTitle($userId)
+	{
+		$avatar = Streams_Avatar::fetch($userId, $userId);
+		return $avatar ? $avatar->displayName() : $userId;
+	}
+
+	/**
 	 * Fetch or create presentation stream
 	 * @method presentationStream
 	 * @param {string} [$asUserId=null]
@@ -444,6 +465,9 @@ abstract class Media
 	}
 
 	/**
+	 * Despite the name, this is content-type-agnostic -- keyed purely by
+	 * rootCid -- and is also used by Media/galleryPhoto (see
+	 * Media_dropGallery_post.php) for photo manifests/rootKeys, not just video.
 	 * @method safecloudVideoWrite
 	 * @static
 	 * @param {string} $rootCid
@@ -642,10 +666,101 @@ abstract class Media
 			throw new Users_Exception_NotAuthorized();
 		}
 
-		$video = $episode->getAttribute('video');
-		$rootCid = Q::ifset($video, 'rootCid', null);
+		// Falls back to the 'audio' attribute for a Media/episodeAudio
+		// stream (see Media/dropAudio/post.php) -- both kinds store their
+		// safecloud rootCid the same shape, just under a different
+		// attribute key, and deleteEpisode() is shared by both.
+		$media = $episode->getAttribute('video') ?: $episode->getAttribute('audio');
+		$rootCid = Q::ifset($media, 'rootCid', null);
 		if ($rootCid) {
 			self::safecloudVideoDelete($rootCid);
+		}
+
+		Streams::remove($publisherId, array($streamName));
+	}
+
+	/**
+	 * Relates or unrelates $stream to/from a single (toPublisherId,
+	 * toStreamName, type) target so it matches $shouldBeRelated, without
+	 * disturbing an already-correct relation's weight (only a NEW relate
+	 * call sets $weight; nothing re-touches one that already exists).
+	 * Generic lift of the same idempotent logic
+	 * Media_dropVideo_post.php's own private
+	 * _Media_dropVideo_ensureRelation() already uses -- added here, as new
+	 * code, for Media/dropAudio/post.php to call; dropVideo's own copy is
+	 * left exactly as it was (see that file's own comments for why).
+	 * @method ensureStreamRelation
+	 * @static
+	 * @param {Streams_Stream} $stream
+	 * @param {string} $toPublisherId
+	 * @param {string} $toStreamName
+	 * @param {string} $type
+	 * @param {boolean} $shouldBeRelated
+	 * @param {integer} $weight
+	 */
+	static function ensureStreamRelation($stream, $toPublisherId, $toStreamName, $type, $shouldBeRelated, $weight)
+	{
+		$existing = Streams_RelatedTo::select()->where(array(
+			"toPublisherId" => $toPublisherId,
+			"toStreamName" => $toStreamName,
+			"type" => $type,
+			"fromPublisherId" => $stream->publisherId,
+			"fromStreamName" => $stream->name
+		))->limit(1)->fetchDbRow();
+
+		if ($shouldBeRelated && !$existing) {
+			$stream->relateTo((object) array("publisherId" => $toPublisherId, "name" => $toStreamName), $type, $toPublisherId, array(
+				'skipAccess' => true,
+				'weight' => $weight
+			));
+		} elseif (!$shouldBeRelated && $existing) {
+			Streams::unrelate(
+				$stream->publisherId, $toPublisherId, $toStreamName, $type,
+				$stream->publisherId, $stream->name,
+				array('skipAccess' => true)
+			);
+		}
+	}
+
+	/**
+	 * Deletes a Media/gallery stream created via Media/dropGallery, along
+	 * with every related Media/galleryPhoto child and each child's own
+	 * Safecloud manifest/rootKey file (see safecloudVideoDelete() -- the
+	 * same reasoning applies: once that file is gone, any ciphertext a Drop
+	 * might still be caching for that photo is permanently undecryptable).
+	 * Mirrors deleteEpisode()'s own shape/authorization check.
+	 * @method deleteGallery
+	 * @static
+	 * @param {string} $publisherId
+	 * @param {string} $streamName
+	 * @param {Users_User} $user The logged-in user requesting the delete
+	 * @throws {Users_Exception_NotAuthorized} If $user isn't the publisher or a community admin
+	 */
+	static function deleteGallery($publisherId, $streamName, $user)
+	{
+		$gallery = Streams_Stream::fetch($user->id, $publisherId, $streamName, true);
+
+		$adminLabels = Q_Config::get('Users', 'communities', 'admins', null);
+		if ($publisherId != $user->id
+		&& !(bool) Users::roles(null, $adminLabels, array(), $user->id)) {
+			throw new Users_Exception_NotAuthorized();
+		}
+
+		list($relations, $relatedStreams) = Streams::related(
+			$user->id, $publisherId, $streamName, true,
+			array('type' => 'Media/galleryPhoto', 'skipAccess' => true)
+		);
+		$photoNames = array();
+		foreach ($relatedStreams as $photo) {
+			$photoAttr = $photo->getAttribute('photo');
+			$rootCid = Q::ifset($photoAttr, 'rootCid', null);
+			if ($rootCid) {
+				self::safecloudVideoDelete($rootCid);
+			}
+			$photoNames[] = $photo->name;
+		}
+		if ($photoNames) {
+			Streams::remove($publisherId, $photoNames);
 		}
 
 		Streams::remove($publisherId, array($streamName));
@@ -707,6 +822,81 @@ abstract class Media
 			'fullyPaid' => $fullyPaid,
 			'isOwner' => $isOwner
 		);
+	}
+
+	/**
+	 * Reads the configured per-upload fee for a given content kind, charged
+	 * once on first Publish (see Media::chargeUploadFee()). Config shape
+	 * mirrors Media.clip.createCost/Media.episode.payment.
+	 *
+	 * @method uploadFee
+	 * @static
+	 * @param {string} $kind One of "video", "audio", "photo"
+	 * @return {array} {enabled, amount, currency}
+	 */
+	static function uploadFee($kind)
+	{
+		return Q_Config::get("Media", "uploading", "fee", $kind, array(
+			'enabled' => false,
+			'amount' => 0,
+			'currency' => 'credits'
+		));
+	}
+
+	/**
+	 * Read-only check: does this user currently have enough credits to cover
+	 * the configured upload fee for $kind? Used as a server-side safety net
+	 * at draft-create time — the primary gate is the client-side pre-flight
+	 * check before a drop zone accepts a file at all. Always true when the
+	 * fee is disabled or zero.
+	 *
+	 * @method checkUploadFeeBalance
+	 * @static
+	 * @param {string} $kind One of "video", "audio", "photo"
+	 * @param {string} $userId
+	 * @return {boolean}
+	 */
+	static function checkUploadFeeBalance($kind, $userId)
+	{
+		$fee = self::uploadFee($kind);
+		if (empty($fee['enabled']) || empty($fee['amount'])) {
+			return true;
+		}
+		return Assets_Credits::amount(null, $userId) >= $fee['amount'];
+	}
+
+	/**
+	 * Charges the configured upload fee for $kind, if enabled. Meant to be
+	 * called once, on first Publish of a draft (never on a later re-save —
+	 * callers gate this on their own $wasDraft flag). No-op when the fee is
+	 * disabled or zero. Lets Assets_Exception_NotEnoughCredits propagate for
+	 * the caller to catch (mirrors Media_clip_chargeForWatching()).
+	 *
+	 * @method chargeUploadFee
+	 * @static
+	 * @param {string} $kind One of "video", "audio", "photo"
+	 * @param {string} $userId
+	 * @param {string} $publisherId
+	 * @param {string} $streamName
+	 * @throws {Assets_Exception_NotEnoughCredits}
+	 */
+	static function chargeUploadFee($kind, $userId, $publisherId, $streamName)
+	{
+		$fee = self::uploadFee($kind);
+		if (empty($fee['enabled']) || empty($fee['amount'])) {
+			return;
+		}
+		// This is a tax on uploading, not a payment to the stream's own
+		// publisher -- for a personal upload, $publisherId is $userId, and
+		// passing that as toPublisherId would make spend() credit the same
+		// stream it just debited, netting +amount instead of -amount. Let
+		// toPublisherId default to the community (mirrors the 'withdrawal'
+		// reason in Assets/creditsWithdraw/post.php); keep streamName only
+		// as ledger metadata.
+		Assets_Credits::spend(null, $fee['amount'], "MediaUploadFee", $userId, array(
+			'streamName' => $streamName,
+			'kind' => $kind
+		));
 	}
 
 	/**
@@ -787,6 +977,72 @@ abstract class Media
 		  ->fetchAll(PDO::FETCH_ASSOC);
 
 		return $rows ?: array();
+	}
+
+	/**
+	 * The bare "categories" attribute values currently carried by at least
+	 * one Media/episode, most-used first — powers the Media/categories
+	 * tool's pills bar. Every Media/episode gets auto-related to this
+	 * shared, platform-wide "Streams/search/all" hub per its "categories"
+	 * attribute (see the "syncRelations" config on Media/episode +
+	 * registerRelations() call in Media/scripts/Media/0.4.4-Streams.sql.php),
+	 * so this is one query against that hub's relations rather than a scan
+	 * of every episode. The categories attribute an episode actually
+	 * carries is a bare LEAF interest name chosen in the upload form (e.g.
+	 * "Travel Blogging", not a taxonomy's top-level group name), so this
+	 * list is whichever bare values currently have at least one related
+	 * episode, not a fixed taxonomy.
+	 *
+	 * Cached (APC/APCu, same community-wide result for every visitor and
+	 * every page the tool is embedded on) since it's a GROUP BY aggregate
+	 * over Streams_RelatedTo — cheap on its own, but not something that
+	 * needs to re-run on every single page load everywhere the tool
+	 * appears. Falls back to running it uncached if Q_Cache isn't
+	 * connected (see Q_Cache::connected()).
+	 * @method categoryList
+	 * @static
+	 * @param {integer} [$limit=20]
+	 * @return {array} Bare category name strings, most-used first.
+	 */
+	static function categoryList($limit = 20)
+	{
+		$limit = (int)$limit;
+		$cacheKey = "Media/categoryList/$limit";
+		$categoryList = Q_Cache::get($cacheKey, null, $found);
+		if ($found) {
+			return $categoryList;
+		}
+
+		$categoryList = array();
+		try {
+			$hub = Streams::fetchOne('Streams', 'Streams', 'Streams/search/all', true);
+			if ($hub) {
+				// fetchAll(), not fetchDbRows() -- this is an aggregate
+				// GROUP BY report, not real Streams_RelatedTo rows, and
+				// fetchDbRows() unconditionally tries to construct a
+				// Streams_RelatedTo model object per row via
+				// Db_Row::init(), which throws the moment the select list
+				// doesn't carry every one of that model's primary-key
+				// columns.
+				$rows = Streams_RelatedTo::select('type, COUNT(*) as cnt')
+					->where(array(
+						'toPublisherId' => $hub->publisherId,
+						'toStreamName'  => $hub->name,
+						'type LIKE '    => 'attribute/categories=%'
+					))
+					->groupBy('type')
+					->orderBy('cnt', false)
+					->limit($limit)
+					->fetchAll(PDO::FETCH_ASSOC);
+				$prefixLen = strlen('attribute/categories=');
+				foreach ($rows as $row) {
+					$categoryList[] = substr($row['type'], $prefixLen);
+				}
+			}
+		} catch (Exception $e) {}
+
+		Q_Cache::set($cacheKey, $categoryList, 300);
+		return $categoryList;
 	}
 
 	static $columns = array();

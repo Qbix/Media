@@ -1,0 +1,70 @@
+/* Media/episodeAudio/preview reuses Media/episode/preview.js's own
+   "largeThumbCard" template/classes wholesale (see that tool's own class
+   doc comment for why), so most shared rules (grid sizing, the
+   html.Media_clip row-collapse) already apply here with no CSS of our own
+   needed -- see that same comment for exactly which rules those are and
+   why. The Q_selected/hover tint is the one piece normally scoped to
+   ".Media_episode_preview_tool" instead (see episodePreview.css's base
+   rules and Fans.css's own :has(> .Media_episode_largeThumbCard) block)
+   -- replicated below against this tool's own real class,
+   Media_episodeAudio_preview_tool, rather than just adding that class
+   name to this tool's element: see this file's own js class doc comment
+   for why that specific shortcut is unsafe (it's also a live Q tool-
+   activation signal, not just inert styling). */
+.Media_episodeAudio_preview_tool {
+	border-radius: 10px;
+	margin-bottom: 0;
+	cursor: pointer;
+	min-height: 40px;
+	padding: 10px;
+	transition: background-color 0.15s ease;
+}
+.Media_episodeAudio_preview_tool.Q_selected {
+	border: none;
+	outline: none;
+	box-shadow: none;
+}
+.Media_episodeAudio_preview_tool:hover {
+	background-color: rgba(0, 0, 0, 0.1);
+}
+.Media_episodeAudio_preview_tool.Q_selected {
+	background-color: rgba(61, 156, 239, 0.2);
+}
+@media (prefers-color-scheme: dark) {
+	.Media_episodeAudio_preview_tool:hover {
+		background-color: rgba(255, 255, 255, 0.12);
+	}
+	.Media_episodeAudio_preview_tool.Q_selected {
+		background-color: rgba(61, 156, 239, 0.3);
+	}
+}
+
+/* episodePreview.css's own .Media_episode_largeThumbCard_thumb rule (the
+   one giving it an actual visible size: width/aspect-ratio/border-radius/
+   overflow, not just background properties) is ALSO scoped behind the
+   ".Media_episode_preview_tool" ancestor this tool doesn't carry (see
+   this file's own top comment) -- confirmed live: without this, the thumb
+   div had no intrinsic size at all and collapsed to invisible, even
+   though the icon file/URL behind it were both perfectly correct.
+   Replicated against this tool's own real class, same reasoning as the
+   hover/selected block above. */
+.Media_episodeAudio_preview_tool .Media_episode_largeThumbCard_thumb {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	border-radius: 10px;
+	background-repeat: no-repeat;
+	background-position: center center;
+	overflow: hidden;
+}
+
+/* The one real content difference from video: cover art is typically a
+   square logo/portrait (e.g. a podcast's own artwork, or the default
+   headphones placeholder), not an edge-to-edge photo like a video frame,
+   so it's shown letterboxed (contain) on a plain background instead of
+   cropped (cover) -- cropping a square logo to 16:9 tends to cut off
+   exactly the part that makes it recognizable. */
+.Media_episode_largeThumbCard_thumb.Media_episode_largeThumbCard_thumb_audio {
+	background-size: contain;
+	background-color: #fff;
+}

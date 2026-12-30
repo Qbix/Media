@@ -1,0 +1,147 @@
+/* Media/galleryPhoto/album + Media/galleryPhoto/preview — the owner-only
+   album editor (grid of photo tiles + the upload composer tile). Same
+   design tokens as galleryForm.css/galleryUpload.css -- duplicated here
+   rather than shared across stylesheets, see videoUpload.css's own note
+   on why. */
+.Media_galleryPhoto_preview,
+.Media_galleryPhoto_composer {
+	--gp-card-2: #f1f0f5;
+	--gp-line: #e3e1ea;
+	--gp-line-2: #d7d4e0;
+	--gp-muted: #6b687a;
+	--gp-accent: #ff6b7d;
+	--gp-accent-ink: #24070d;
+	--gp-ok: #1a9e4e;
+	--gp-err: #c0392b;
+	--gp-warn: #b36b00;
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	.Media_galleryPhoto_preview,
+	.Media_galleryPhoto_composer {
+		--gp-card-2: #1b1a22;
+		--gp-line: #25232e;
+		--gp-line-2: #2c2a36;
+		--gp-muted: #a7a3b5;
+		--gp-ok: #6ee7a8;
+		--gp-err: #ff8a80;
+		--gp-warn: #ffaa00;
+		color-scheme: dark;
+	}
+}
+
+.Media_galleryPhoto_preview,
+.Media_galleryPhoto_composer {
+	position: relative;
+	aspect-ratio: 1 / 1;
+	border-radius: 14px;
+	overflow: hidden;
+	font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+}
+.Media_galleryPhoto_preview_icon {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+	background: var(--gp-card-2);
+}
+.Media_galleryPhoto_badge {
+	position: absolute;
+	top: 8px;
+	left: 8px;
+	background: rgba(0, 0, 0, 0.65);
+	color: #fff;
+	font-size: 11px;
+	font-weight: 600;
+	padding: 3px 9px;
+	border-radius: 999px;
+}
+.Media_galleryPhoto_teaserToggle {
+	position: absolute;
+	bottom: 8px;
+	left: 8px;
+	right: 8px;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11px;
+	font-weight: 500;
+	color: #fff;
+	background: rgba(0, 0, 0, 0.6);
+	border-radius: 999px;
+	padding: 5px 10px;
+	cursor: pointer;
+}
+.Media_galleryPhoto_teaserToggle input { accent-color: var(--gp-accent); }
+
+.Media_galleryPhoto_composer {
+	border: 2px dashed var(--gp-line-2);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 10px;
+	background: var(--gp-card-2);
+	transition: border-color .2s, background-color .2s;
+}
+.Media_galleryPhoto_composer:hover { border-color: var(--gp-accent); }
+.Media_galleryPhoto_composerZone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	cursor: pointer;
+	flex: 1;
+	width: 100%;
+}
+.Media_galleryPhoto_composerIcon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	border-radius: 999px;
+	background: rgba(255, 107, 125, .12);
+	color: var(--gp-accent);
+	font-size: 22px;
+	line-height: 1;
+}
+.Media_galleryPhoto_composerLabel {
+	font-size: 12px;
+	font-weight: 600;
+	text-align: center;
+	color: var(--gp-muted);
+}
+.Media_galleryPhoto_teaserLabel {
+	font-size: 11px;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--gp-muted);
+	cursor: pointer;
+}
+.Media_galleryPhoto_teaserLabel input { accent-color: var(--gp-accent); }
+.Media_galleryPhoto_progress {
+	width: 100%;
+	height: 4px;
+	border-radius: 999px;
+	background: var(--gp-line-2);
+	overflow: hidden;
+}
+.Media_galleryPhoto_progress_fill {
+	height: 100%;
+	width: 0%;
+	background: var(--gp-accent);
+	transition: width 0.2s ease;
+}
+.Media_galleryPhoto_status {
+	font-size: 10px;
+	font-weight: 500;
+	color: var(--gp-muted);
+	text-align: center;
+}
+.Media_galleryPhoto_status.working { color: var(--gp-warn); }
+.Media_galleryPhoto_status.ok { color: var(--gp-ok); }
+.Media_galleryPhoto_status.error { color: var(--gp-err); }

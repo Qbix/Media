@@ -374,7 +374,8 @@
                 audio: audio,
                 hasVideo: hasVideo,
                 videoCurrent: hasVideo ? "Q_current" : null,
-                audioCurrent: !hasVideo && audio.url ? "Q_current" : null,
+                audioCurrent: !hasVideo && (audio.url || audio.source === "safecloud") ? "Q_current" : null,
+                hasAudio: !!(audio.url || audio.source === "safecloud"),
                 segmentsAreVisible: tool.stream.fields.type == 'Media/clip' && showSegmentClips ? "Q_current" : null,
                 publisherId: state.publisherId,
                 streamName: state.streamName,
@@ -590,81 +591,79 @@
                         $metaAuthor.data('Media_clip_author_added', true);
                         var authorUserId = tool.stream.fields.publisherId;
 
-                        Q.Streams.Avatar.get(authorUserId, function (err, avatar) {
-                            if (err || !avatar) {
+                        // The channel stream, not the episode -- Follow/
+                        // followers/the link all belong to the uploader's
+                        // channel. "Media/channel/main" is the one
+                        // canonical channel per user (see Media/dropVideo's
+                        // own _Media_dropVideo_ensureRelation(), which
+                        // relates every episode to exactly this stream).
+                        // Q.Media.channelAuthorInfo retains it (not
+                        // .get.force()'s it) so the Follow button's own
+                        // subscribe()/unsubscribe()/leave() calls keep
+                        // updating a stream object this tool instance keeps
+                        // a live reference to, not one that gets evicted
+                        // from cache mid-session. name/iconUrl are the
+                        // channel's own (if it has a real icon AND title of
+                        // its own) or the uploader's personal avatar/name
+                        // otherwise -- see that method's own doc comment.
+                        Q.Media.channelAuthorInfo(authorUserId, tool, function (info) {
+                            var name = info.name;
+                            var iconUrl = info.iconUrl;
+                            var channelStream = info.channelStream;
+
+                            // A real <a> when we have somewhere to send
+                            // people (clicking the avatar/name opens the
+                            // channel); a plain <span> with the same
+                            // classes otherwise, so the layout doesn't
+                            // depend on the channel stream existing.
+                            var $authorLink = channelStream
+                                ? $('<a class="Media_clip_author_link">').attr('href', channelStream.url())
+                                : $('<span class="Media_clip_author_link">');
+                            $authorLink.appendTo($metaAuthor);
+                            $('<img class="Media_clip_author_icon">').attr('src', iconUrl).appendTo($authorLink);
+                            var $authorInfo = $('<div class="Media_clip_author_info">').appendTo($authorLink);
+                            $('<span class="Media_clip_author_name">').text(name).appendTo($authorInfo);
+
+                            if (!channelStream) {
                                 return;
                             }
-                            var name = avatar.displayName();
-                            var iconUrl = avatar.iconUrl(40);
 
-                            // The channel stream, not the episode -- Follow/
-                            // followers/the link all belong to the uploader's
-                            // channel. "Media/channel/main" is the one
-                            // canonical channel per user (see Media/dropVideo's
-                            // own _Media_dropVideo_ensureRelation(), which
-                            // relates every episode to exactly this stream).
-                            // Retained (not .get.force()'d) so the Follow
-                            // button's own subscribe()/unsubscribe()/leave()
-                            // calls keep updating a stream object this tool
-                            // instance keeps a live reference to, not one
-                            // that gets evicted from cache mid-session.
-                            Q.Streams.retainWith(tool).get(authorUserId, 'Media/channel/main', function (err) {
-                                var channelStream = Q.Streams.isStream(this) ? this : null;
+                            var allowFollow = !!Q.getObject("Media.channel.allowFollow", Q.plugins);
+                            if (!allowFollow) {
+                                return;
+                            }
 
-                                // A real <a> when we have somewhere to send
-                                // people (clicking the avatar/name opens the
-                                // channel); a plain <span> with the same
-                                // classes otherwise, so the layout doesn't
-                                // depend on the channel stream existing.
-                                var $authorLink = channelStream
-                                    ? $('<a class="Media_clip_author_link">').attr('href', channelStream.url())
-                                    : $('<span class="Media_clip_author_link">');
-                                $authorLink.appendTo($metaAuthor);
-                                $('<img class="Media_clip_author_icon">').attr('src', iconUrl).appendTo($authorLink);
-                                var $authorInfo = $('<div class="Media_clip_author_info">').appendTo($authorLink);
-                                $('<span class="Media_clip_author_name">').text(name).appendTo($authorInfo);
+                            // "<N> followers" -- same endpoint and
+                            // pluralization Media/channel.js's own
+                            // followers count uses.
+                            var $followersCount = $('<span class="Media_clip_author_followersCount"></span>').appendTo($authorInfo);
+                            Q.req('Media/channel', ['followersCount'], function (err, response) {
+                                var count = !err && response && response.slots
+                                    ? response.slots.followersCount : 0;
+                                var text = tool.text.channels;
+                                $followersCount.text(count + ' ' + (count === 1 ? text.Follower : text.Followers));
+                            }, {
+                                method: 'get',
+                                fields: {
+                                    publisherId: authorUserId,
+                                    streamName: 'Media/channel/main'
+                                }
+                            });
 
-                                if (!channelStream) {
+                            if (channelStream.testWriteLevel('close')) {
+                                return; // never shown to the channel's own owner
+                            }
+
+                            // Same partial + wiring Media/channel.js's own
+                            // Follow button uses (see Media.js).
+                            Q.Template.render('Media/followButton', {
+                                channelsText: tool.text.channels
+                            }, function (err, html) {
+                                if (err) {
                                     return;
                                 }
-
-                                var allowFollow = !!Q.getObject("Media.channel.allowFollow", Q.plugins);
-                                if (!allowFollow) {
-                                    return;
-                                }
-
-                                // "<N> followers" -- same endpoint and
-                                // pluralization Media/channel.js's own
-                                // followers count uses.
-                                var $followersCount = $('<span class="Media_clip_author_followersCount"></span>').appendTo($authorInfo);
-                                Q.req('Media/channel', ['followersCount'], function (err, response) {
-                                    var count = !err && response && response.slots
-                                        ? response.slots.followersCount : 0;
-                                    var text = tool.text.channels;
-                                    $followersCount.text(count + ' ' + (count === 1 ? text.Follower : text.Followers));
-                                }, {
-                                    method: 'get',
-                                    fields: {
-                                        publisherId: authorUserId,
-                                        streamName: 'Media/channel/main'
-                                    }
-                                });
-
-                                if (channelStream.testWriteLevel('close')) {
-                                    return; // never shown to the channel's own owner
-                                }
-
-                                // Same partial + wiring Media/channel.js's own
-                                // Follow button uses (see Media.js).
-                                Q.Template.render('Media/followButton', {
-                                    channelsText: tool.text.channels
-                                }, function (err, html) {
-                                    if (err) {
-                                        return;
-                                    }
-                                    var $follow = $(html).appendTo($metaAuthor);
-                                    Q.Media.wireFollowButton(tool, $follow, channelStream);
-                                });
+                                var $follow = $(html).appendTo($metaAuthor);
+                                Q.Media.wireFollowButton(tool, $follow, channelStream);
                             });
                         });
                     }
@@ -785,12 +784,16 @@
                             // description/categories block after switching tabs
                             // and back. tool.$(...) matches where they really are.
                             var editClassName = "Media_episode_edit";
-                            if (tool.stream.fields.type === "Media/episode"
+                            var isAudioEpisode = tool.stream.fields.type === "Media/episodeAudio";
+                            if ((tool.stream.fields.type === "Media/episode" || isAudioEpisode)
                             && tool.stream.testWriteLevel("edit")
                             && !tool.$("." + editClassName).length) {
+                                var editLabel = isAudioEpisode
+                                    ? (Q.getObject(["clip", "EditAudio"], tool.text) || "Edit audio")
+                                    : (Q.getObject(["clip", "EditVideo"], tool.text) || "Edit video");
                                 var $editLink = $("<a class='" + editClassName + "'>")
                                     .attr("href", tool.stream.url() + "/edit")
-                                    .text(Q.getObject(["clip", "EditVideo"], tool.text) || "Edit video")
+                                    .text(editLabel)
                                     .insertBefore(tool.$(".Media_clip_participants"));
                                 // Twitch-style layout: Edit/Share read as a
                                 // matched pair of owner-action pills next to
@@ -932,7 +935,32 @@
                 }
 
                 var audio = tool.stream.getAttribute("audio") || {};
-                if (audio.url) {
+                if (audio.source === "safecloud") {
+                    // Safecloud-encrypted audio episode (see
+                    // Media/audioUpload, Media/dropAudio) — same
+                    // Media/clip/safecloudPlayer tool the video branch
+                    // above uses on .Media_video, just mounted on
+                    // .Media_audio instead; it already only cares about
+                    // source/rootCid, never which DOM element it's on
+                    // (Safecloud/video's own <video> element plays an
+                    // audio-only source fine — see that tool's own doc
+                    // comment).
+                    $(".Media_audio", tool.element).tool("Media/clip/safecloudPlayer", {
+                        stream: tool.stream,
+                        publisherId: state.publisherId,
+                        streamName: state.streamName,
+                        qVideoOptions: state.qAudioOptions,
+                        onPlay: tool.joinClip.bind(tool),
+                        onPlaying: tool.watchClip.bind(tool),
+                        onPlayerReady: function (playerTool) {
+                            tool.audioTool = playerTool;
+                            pipeToolActivated.fill("media")();
+                        },
+                        onNeedsRefresh: function () {
+                            tool.refresh();
+                        }
+                    }).activate();
+                } else if (audio.url) {
                     $(".Media_audio", tool.element).tool("Q/audio", Q.extend({
                         url: audio.url,
                         clipStart: audio.clipStart,
@@ -1105,9 +1133,21 @@
                             clipItemCon.appendChild(clipItemTitle);
 
                             clipItemCon.addEventListener('click', function () {
-                                tool.videoTool.state.clipStart = null;
-                                tool.videoTool.state.clipEnd = null;
-                                tool.videoTool.setCurrentPosition(clipDataObject.clipStart);
+                                var videoTool = tool.videoTool;
+                                if (videoTool) {
+                                    videoTool.state.clipStart = null;
+                                    videoTool.state.clipEnd = null;
+                                    if (typeof videoTool.setCurrentPosition === 'function') {
+                                        // Q/video — takes milliseconds.
+                                        videoTool.setCurrentPosition(clipDataObject.clipStart);
+                                    } else if (typeof videoTool.seek === 'function') {
+                                        // Safecloud/video has no setCurrentPosition — its
+                                        // seek() just sets the native <video>'s currentTime
+                                        // (in seconds), which the browser/service worker
+                                        // already resolves to the right HLS segment on its own.
+                                        videoTool.seek(clipDataObject.clipStart / 1000);
+                                    }
+                                }
 
                                 var clipId = clipDataObject.clipStream.fields.name.split('/').pop();
                                 var url = Q.url('clip/' + (clipDataObject.clipStream.fields.publisherId ? clipDataObject.clipStream.fields.publisherId + '/' : '') + clipId);
@@ -1690,7 +1730,7 @@
         + '{{#if hasVideo}}'
         + '		<div class="{{videoCurrent}} Media_video Media_player"></div>'
         + '{{/if}}'
-        + '{{#if audio.url}}'
+        + '{{#if hasAudio}}'
         + '		<div class="{{audioCurrent}} Media_audio Media_player"></div>'
         + '{{/if}}',
         {
@@ -1734,7 +1774,7 @@
         + '     {{#if hasVideo}}'
         + '		    <div class="Media_tab {{videoCurrent}}" data-clip="Media_video">{{Video}}</div>'
         + '     {{/if}}'
-        + '     {{#if audio.url}}'
+        + '     {{#if hasAudio}}'
         + '		    <div class="Media_tab {{audioCurrent}}" data-clip="Media_audio">{{Audio}}</div>'
         + '     {{/if}}'
         + '     {{#if hasVideo}}'
@@ -1904,7 +1944,7 @@
         + '			<div class="{{videoCurrent}} Media_video"></div>'
         + '		</div>'
         + '{{/if}}'
-        + '{{#if audio.url}}'
+        + '{{#if hasAudio}}'
         + '		<div class="{{audioCurrent}} Media_audio Media_player"></div>'
         + '{{/if}}'
         + '<div class="Media_clips_list Media_player">'
@@ -1916,7 +1956,7 @@
         + '     {{#if hasVideo}}'
         + '		    <div class="Media_tab {{videoCurrent}}" data-clip="Media_clip_player_wrapper">{{Video}}</div>'
         + '     {{/if}}'
-        + '     {{#if audio.url}}'
+        + '     {{#if hasAudio}}'
         + '		    <div class="Media_tab {{audioCurrent}}" data-clip="Media_audio">{{Audio}}</div>'
         + '     {{/if}}'
         + '     {{#if hasVideo}}'

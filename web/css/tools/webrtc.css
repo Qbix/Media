@@ -1196,6 +1196,13 @@
     justify-content: center;
     align-items: center;
 }
+.Media_webrtc_desktop-screen  .Media_webrtc_chat-participant .Media_webrtc_chat-participant-video .Media_webrtc_chat-participant-inavatar .Media_webrtc_chat-participant-wr-avatar {
+    height:100%;
+    width:100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
 .Media_webrtc_desktop-screen  .Media_webrtc_chat-participant .Media_webrtc_chat-participant-video img {
     object-fit: cover;
     object-position: center;
@@ -1288,7 +1295,7 @@
     background-color: white;
     color: black;
     position: relative;
-    font-size: 14px;
+    font-size: 13px;
 }
 .Media_webrtc_desktop-screen .Media_webrtc_chat-participant.Media_webrtc_maximized-main-screen .Media_webrtc_participant-voice {
     bottom:0;
@@ -2334,129 +2341,6 @@
     line-height: 1.2;
 }
 
-.Media_webrtc_debug_container {
-    position: fixed;
-    display: none;
-    flex-direction: row;
-    background: white;
-    color: black;
-    width: 100%;
-    height: 100%;
-    top: 0;
-    z-index: 9999998;
-}
-.Media_webrtc_debug_container.active{
-    display: flex;
-}
-.Media_webrtc_debug_sidebar {
-    border-right: 1px solid #ccc;
-    width: 300px;
-    overflow-y: auto;
-}
-.Media_webrtc_debug_room_list {
-    margin: 0;
-    padding: 0;
-}
-.Media_webrtc_debug_sidebar .Media_webrtc_debug_room_list li{
-    border-bottom: 1px solid #ccc;
-    list-style-type: none;
-    padding: 5px;
-    cursor: pointer;
-}
-.Media_webrtc_debug_sidebar .Media_webrtc_debug_participant_list {
-    margin-top: 5px;
-}
-.Media_webrtc_debug_sidebar .Media_webrtc_debug_participant_list li {
-    border-bottom: none;
-    border-top: 1px solid #ccc;
-}
-.Media_webrtc_debug_sidebar .Media_webrtc_debug_participant_list li.Media_webrtc_debug_active_participant {
-    background-color: #28a745;
-    color:white;
-}
-.Media_webrtc_debug_sidebar ul li ul{
-    /*display: none;*/
-}
-.Media_webrtc_debug_sidebar li.active ul{
-    display: block;
-}
-.Media_webrtc_debug_active_room {
-    background: #adebfd;
-}
-.Media_webrtc_debug_output {
-    flex:1;
-    overflow-y: auto;
-    padding:0;
-}
-.Media_webrtc_debug_log_item {
-    display: flex;
-    flex-direction: row;
-    font-size: 13px;
-    max-width: 100%;
-    border-bottom: 1px solid #d8d8d8;
-    padding: 5px;
-}
-.Media_webrtc_debug_log_type {
-    color: #828282;
-    padding-right: 10px;
-}
-.Media_webrtc_debug_log_contet {
-    flex:1;
-}
-.Media_webrtc_debug_close {
-    position: absolute;
-    right: 10px;
-    top: 10px;
-    width: 35px;
-    height: 35px;
-    text-align: center;
-    line-height: 1;
-}
-.Media_webrtc_debug_log_error {
-    color: darkred;
-    font-size:15px;
-    font-weight: bold;
-}
-.Media_webrtc_debug_close::before {
-    content: '\00d7';
-    color: #ccc;
-    font-size: 40px;
-    font-weight: 300;
-    font-family: Arial, sans-serif;
-    cursor: pointer;
-}
-
-.Media_webrtc_debug_louncher {
-    position: fixed;
-    display: none;
-    bottom: 150px;
-    background-color: #6c757d;
-    color: white;
-    font-weight: 400;
-    text-align: center;
-    white-space: nowrap;
-    vertical-align: middle;
-    -webkit-user-select: none;
-    -moz-user-select: none;
-    -ms-user-select: none;
-    user-select: none;
-    border: 1px solid transparent;
-    padding: .375rem .75rem;
-    font-size: 1rem;
-    line-height: 1.5;
-    border-radius: .25rem;
-    z-index: 9999999999999;
-    border-bottom-left-radius: 0;
-    border-top-left-radius: 0;
-    cursor: pointer;
-    transition: background-color .15s ease-in-out,box-shadow .15s ease-in-out;
-}
-.Media_webrtc_debug_louncher.active {
-    display: block;
-}
-.Media_webrtc_debug_louncher.active:hover {
-    background-color: #4d5154;
-}
 
 
 /*context menu*/
@@ -2654,3 +2538,54 @@
    fill: #8c8c8c;
   }
 /*end: sandbox UI*/
+/* Connection/device quality indicator (Q.Media.Diagnostics), top right corner of participant's video */
+.Media_webrtc_chat-participant-video {
+    position: relative;
+}
+.Media_webrtc_quality-indicator {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 3;
+    display: flex;
+    gap: 4px;
+    padding: 3px 5px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.55);
+    pointer-events: auto;
+}
+.Media_webrtc_quality-indicator.Media_webrtc_quality-hidden {
+    display: none;
+}
+.Media_webrtc_quality-icon {
+    display: block;
+    width: 18px;
+    height: 18px;
+}
+.Media_webrtc_quality-icon svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: currentColor;
+}
+.Media_webrtc_quality-fair {
+    color: #fbb315;
+}
+.Media_webrtc_quality-poor {
+    color: #dc3c3d;
+}
+/* signal bars: missing bars are dimmed */
+.Media_webrtc_quality-network.Media_webrtc_quality-fair .Media_webrtc_quality-bar3,
+.Media_webrtc_quality-network.Media_webrtc_quality-poor .Media_webrtc_quality-bar2,
+.Media_webrtc_quality-network.Media_webrtc_quality-poor .Media_webrtc_quality-bar3 {
+    fill: rgba(255, 255, 255, 0.35);
+}
+.Media_webrtc_minimized-small-screen .Media_webrtc_quality-indicator {
+    top: 3px;
+    right: 3px;
+    padding: 2px 3px;
+}
+.Media_webrtc_minimized-small-screen .Media_webrtc_quality-icon {
+    width: 12px;
+    height: 12px;
+}

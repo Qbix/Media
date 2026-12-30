@@ -34,6 +34,9 @@
                 tool.state.meetingParams.timeZoneString = tool.webrtcStream.getAttribute('timeZoneString');
                 tool.state.meetingParams.accessType = tool.webrtcStream.getAttribute('accessType');
                 tool.state.meetingParams.scheduleLivestream = tool.webrtcStream.getAttribute('scheduleLivestream') == "true";
+                if(!tool.state.meetingUrl && tool.webrtcStream.getAttribute('meetingCode')) {
+                    tool.state.meetingUrl = tool.meetingUrlFromCode(tool.webrtcStream.getAttribute('meetingCode'));
+                }
                 tool.createUI();
                 tool.getInvitedPeople().then(function (invitedUsers) {
                     tool.invitedUsers = invitedUsers;
@@ -60,6 +63,8 @@
             showCancelButton: false,
             showScheduleLivestreamCheckbox: null,
             showAttendeesInviteForm: null,
+            showMeetingLink: true,
+            meetingUrl: null, //short URL of the room (/meeting/abc-defg-hij); taken from room's "meetingCode" if not passed
             meetingParams:{
                 topic: null,
                 invitedAttendeesIds: [],
@@ -77,6 +82,48 @@
         {
             refresh: function () {
                 var tool = this;
+            },
+            meetingUrlFromCode: function (code) {
+                var formatted = code.length == 10 ? code.slice(0, 3) + '-' + code.slice(3, 7) + '-' + code.slice(7) : code;
+                return Q.url('meeting/' + formatted);
+            },
+            /**
+             * Shows the short URL of the room in "Meeting link" field (field is hidden while there is no URL)
+             * @method setMeetingUrl
+             * @param {String} url
+             */
+            setMeetingUrl: function (url) {
+                var tool = this;
+                tool.state.meetingUrl = url;
+                if(!tool.meetingLinkField) return;
+                tool.meetingLinkInput.value = url || '';
+                tool.meetingLinkField.style.display = url ? '' : 'none';
+            },
+            copyMeetingUrl: function () {
+                var tool = this;
+                var url = tool.state.meetingUrl;
+                if(!url) return;
+                var showCopied = function () {
+                    tool.meetingLinkCopied.innerHTML = 'Link copied';
+                    clearTimeout(tool.meetingLinkCopiedTimeout);
+                    tool.meetingLinkCopiedTimeout = setTimeout(function () {
+                        tool.meetingLinkCopied.innerHTML = '';
+                    }, 2000);
+                };
+                var fallback = function () {
+                    tool.meetingLinkInput.focus();
+                    tool.meetingLinkInput.select();
+                    try {
+                        if(document.execCommand('copy')) showCopied();
+                    } catch (e) {
+                        console.warn('copyMeetingUrl: copy failed', e);
+                    }
+                };
+                if(navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(url).then(showCopied).catch(fallback);
+                } else {
+                    fallback();
+                }
             },
             getInvitedPeople: function () {
                 var tool = this;
@@ -177,6 +224,38 @@
 
                 let widgetContainer = tool.widgetElement = document.createElement('DIV');
                 widgetContainer.className = 'webrtc-scheduler-widget';
+
+                if (tool.state.showMeetingLink !== false) {
+                    let linkField = tool.meetingLinkField = document.createElement('DIV');
+                    linkField.className = 'webrtc-scheduler-config webrtc-scheduler-link';
+                    widgetContainer.appendChild(linkField);
+                    let linkFieldLabel = document.createElement('DIV');
+                    linkFieldLabel.className = 'webrtc-scheduler-field-label';
+                    linkFieldLabel.innerHTML = 'Meeting link';
+                    linkField.appendChild(linkFieldLabel);
+                    let linkRow = document.createElement('DIV');
+                    linkRow.className = 'webrtc-scheduler-link-row';
+                    linkField.appendChild(linkRow);
+                    let linkInput = tool.meetingLinkInput = document.createElement('INPUT');
+                    linkInput.type = 'text';
+                    linkInput.readOnly = true;
+                    linkInput.className = 'webrtc-scheduler-link-input';
+                    linkInput.addEventListener('focus', function () {
+                        linkInput.select();
+                    });
+                    linkRow.appendChild(linkInput);
+                    let copyButton = document.createElement('BUTTON');
+                    copyButton.className = 'Q_button webrtc-scheduler-link-copy';
+                    copyButton.innerHTML = 'Copy';
+                    copyButton.addEventListener('click', function () {
+                        tool.copyMeetingUrl();
+                    });
+                    linkRow.appendChild(copyButton);
+                    tool.meetingLinkCopied = document.createElement('DIV');
+                    tool.meetingLinkCopied.className = 'webrtc-scheduler-link-copied';
+                    linkField.appendChild(tool.meetingLinkCopied);
+                    tool.setMeetingUrl(tool.state.meetingUrl);
+                }
 
                 let topicField = document.createElement('DIV');
                 topicField.className = 'webrtc-scheduler-config webrtc-scheduler-topic';
@@ -434,10 +513,19 @@
 
                         tool.createOrUpdateWebRTCStream().then(function (response) {
                             okButton.classList.remove('Q_working');
+                            var roomCreated = !tool.state.publisherId;
+                            //room was created by this save: next saves update it instead of creating one more room
+                            if(roomCreated && response && response.webrtcStream && response.webrtcStream.fields) {
+                                tool.state.publisherId = response.webrtcStream.fields.publisherId;
+                                tool.state.streamName = response.webrtcStream.fields.name;
+                            }
+                            if(response && response.meetingUrl) {
+                                tool.setMeetingUrl(response.meetingUrl);
+                            }
                             result.innerHTML = '';
                             let successEl = document.createElement('SPAN');
                             successEl.className = 'webrtc-scheduler-result-suucess';
-                            successEl.innerHTML = tool.state.publisherId ? 'Meeting updated' : 'Meeting scheduled';
+                            successEl.innerHTML = roomCreated ? 'Meeting scheduled' : 'Meeting updated';
                             result.appendChild(successEl);
 
                             Q.handle(tool.state.onSave, null, [response]);

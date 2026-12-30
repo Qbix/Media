@@ -34,7 +34,7 @@ function Media_channels_response_column() {
 					$currentUser->id,
 					$type,
 					array(
-						'title' => "My Clips",
+						'title' => Media::channelDefaultTitle($currentUser->id),
 						'icon' => $currentUser->icon,
 						'name' => $streamName
 					),

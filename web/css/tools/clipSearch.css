@@ -42,7 +42,7 @@
 }
 
 .Media_clip_search .Media_clip_search_title {
-    flex: 1;
+    /* flex: 1; */
     text-align: left;
     position: relative;
     font-weight: 400;
@@ -54,6 +54,10 @@
     margin: 0;
     white-space: nowrap;
     text-overflow: ellipsis;
+}
+
+.Media_clip_search_categories_slot {
+    flex: 1
 }
 
 .Media_clip_search .Media_clip_search_icons {

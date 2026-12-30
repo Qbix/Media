@@ -514,6 +514,53 @@
 		},
 
 		/**
+		 * Wires a click-to-upload cover-art picker directly onto this
+		 * form's poster <img> — only ever called by the audio flows
+		 * (Media/audioUpload.js, Media/episodeEdit.js for a
+		 * Media/episodeAudio stream), since video's own poster comes from
+		 * an auto-captured frame instead. Uses the exact same generic
+		 * icon-upload mechanism Media/channel's own cover image already
+		 * uses (Q/imagepicker + Q_Image::postNewImage() under the hood —
+		 * see that tool's own comment for why this is "the same path
+		 * every other stream icon upload in this app goes through").
+		 * Requires the backing stream to already exist (a draft is always
+		 * created immediately on upload — see Media/audioUpload.js), since
+		 * the upload needs a real publisherId/streamName to save against.
+		 * @method enableCoverPicker
+		 * @param {String} publisherId
+		 * @param {String} streamName
+		 */
+		enableCoverPicker: function (publisherId, streamName) {
+			var tool = this;
+			var $poster = $(".Media_episodeForm_poster", tool.element);
+			if (!$poster.length) { return; }
+
+			$poster.addClass("Media_episodeForm_poster_editable");
+			var splitId = publisherId.splitId('');
+			var subpath = splitId + '/' + streamName + '/icon/' + Math.floor(Date.now() / 1000);
+			Q.Tool.setUpElement($poster[0], 'Q/imagepicker', {
+				// saveSizeName names a key under Q.image.sizes (mirrors the
+				// server's "images" config block in Media/config/plugin.json,
+				// where "Media/episodeAudio" declares the actual size list);
+				// showSize picks which one of those sizes to display here
+				// once the upload succeeds -- same pair channel.js's own
+				// cover-image imagepicker passes (there, both "Users/cover").
+				saveSizeName: 'Media/episodeAudio',
+				showSize: '400',
+				path: 'Q/uploads/Streams',
+				subpath: subpath,
+				save: 'Media/episodeAudio',
+				onSuccess: function () {
+					Q.Streams.get.force(publisherId, streamName, function (err) {
+						if (err) { return; }
+						$poster.attr('src', this.iconUrl(400) + '?' + Date.now());
+					});
+				}
+			});
+			Q.activate($poster[0]);
+		},
+
+		/**
 		 * Fills in (or updates) the two right-column link fields. Pass null
 		 * for either to show a "Creating…" placeholder instead — used while
 		 * a new upload's draft episode is still being created server-side.

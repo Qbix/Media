@@ -24,11 +24,7 @@
                 pupupInstance.popupDialogEl.style.height = '';
                 //pupupInstance.popupDialogEl.style.overflowY = '';
     
-                if (!_isTouchScreen) {
-                    window.removeEventListener('click', pupupInstance.hide);
-                } else {
-                    window.removeEventListener('touchend', pupupInstance.hide);
-                }
+                window.removeEventListener(_isTouchScreen ? 'touchend' : 'click', onOutsideClick, true);
 
                 if (options.onStateChanged) {
                     Q.handle(options.onStateChanged, pupupInstance, [pupupInstance.active]);
@@ -39,6 +35,7 @@
         this.show = function (e, elementToShowBy) {
             if(this.disabled) return;
 
+            removeHoverTimerIfExists(); // don't let a pending mouseleave timer hide the dialog we're showing now
             this.hideOtherPopupsButMe();
 
             if(options.position == 'byPointer') {
@@ -191,11 +188,8 @@
             pupupInstance.active = true;
     
             setTimeout(function () {
-                if (!_isTouchScreen) {
-                    window.addEventListener('click', pupupInstance.hide);
-                } else {
-                    window.addEventListener('touchend', pupupInstance.hide);
-                }
+                if (!pupupInstance.active) return;
+                window.addEventListener(_isTouchScreen ? 'touchend' : 'click', onOutsideClick, true);
             }, 0);
     
             function showPopupBelowPointer() {
@@ -795,11 +789,8 @@
             pupupInstance.active = true;
     
             setTimeout(function () {
-                if (!_isTouchScreen) {
-                    window.addEventListener('click', pupupInstance.hide);
-                } else {
-                    window.addEventListener('touchend', pupupInstance.hide);
-                }
+                if (!pupupInstance.active) return;
+                window.addEventListener(_isTouchScreen ? 'touchend' : 'click', onOutsideClick, true);
             }, 0);
     
             function showPopupBelowButton() {
@@ -1427,8 +1418,11 @@
         }
 
         this.destroy = function () {
+            removeHoverTimerIfExists();
             this.element.removeEventListener('mouseenter', onElementMouseEnterListener);
             this.element.removeEventListener('mouseleave', onElementMouseLeaveListener);
+            this.element.removeEventListener('mouseenter', removeHoverTimerIfExists);
+            this.element.removeEventListener('mouseleave', onMouseLeaveToHide);
             pupupInstance = null;
         }
     
@@ -1525,13 +1519,14 @@
     
                 });
             } else if(options.triggerOn == 'lmb') {
+                // Clicking the trigger toggles the dialog. Clicks outside of both the trigger
+                // and the dialog are handled by onOutsideClick (registered in show()).
                 this.element.addEventListener('click', function (e) {
                     if (pupupInstance.active) {
                         pupupInstance.hide(e);
                     } else {
                         pupupInstance.show(e);
                     }
-    
                 });
             } else if(options.triggerOn == 'rmb') {
                 this.element.addEventListener('click', function (e) {
@@ -1547,6 +1542,15 @@
                 pupupInstance.show(options.pointerEvent);
             } else {
                 console.warn('Wrong triggerOn value');
+            }
+
+            // Optionally hide the dialog when the mouse leaves both the trigger element and the
+            // dialog, regardless of how it was opened ('hover' mode already behaves this way)
+            if (options.hideOnMouseLeave && options.triggerOn != 'hover') {
+                this.element.addEventListener('mouseenter', removeHoverTimerIfExists);
+                this.element.addEventListener('mouseleave', onMouseLeaveToHide);
+                this.popupDialogEl.addEventListener('mouseenter', removeHoverTimerIfExists);
+                this.popupDialogEl.addEventListener('mouseleave', onMouseLeaveToHide);
             }
     
         } else {
@@ -1580,6 +1584,35 @@
             }, 600)
         }
     
+        // Hides the dialog when user clicks/taps anywhere outside of it. Registered in the capture
+        // phase so that it works even if some element stops propagation of the click, and so that
+        // event.target is still attached to DOM when we check it. Clicks on the trigger element are
+        // ignored here - the trigger's own handler toggles the dialog, so both handlers never
+        // act on the same click (which would hide and immediately re-show the dialog).
+        function onOutsideClick(e) {
+            if (!pupupInstance.active) return;
+            var target = e.target;
+            if (pupupInstance.popupDialogEl && pupupInstance.popupDialogEl.contains(target)) return;
+            if (pupupInstance.element && pupupInstance.element.contains(target)) return;
+            pupupInstance.hide(e);
+        }
+
+        // Used when options.hideOnMouseLeave is set: starts a timer that hides the dialog, unless the
+        // mouse moves straight from the trigger element into the dialog (or back). Entering either of
+        // them cancels the timer (see removeHoverTimerIfExists listeners).
+        function onMouseLeaveToHide(e) {
+            if (!pupupInstance.active) return;
+            var to = e.relatedTarget;
+            if (to && (pupupInstance.element.contains(to) || pupupInstance.popupDialogEl.contains(to))) return;
+            removeHoverTimerIfExists();
+            var delay = typeof options.hideOnMouseLeave === 'number' ? options.hideOnMouseLeave : 600;
+            pupupInstance.hoverTimeout = setTimeout(function () {
+                pupupInstance.hoverTimeout = null;
+                // called without event: hide(e) refuses to hide when e.target is inside the dialog
+                pupupInstance.hide();
+            }, delay);
+        }
+
         function removeHoverTimerIfExists() {
             if (pupupInstance.hoverTimeout != null) {
                 clearTimeout(pupupInstance.hoverTimeout);
@@ -1611,6 +1644,7 @@
             className: null,
             content: null,
             triggerOn: 'hover',
+            hideOnMouseLeave: false, // true or delay in ms (default delay 600ms); for non-'hover' triggerOn
             onStateChanged: new Q.Event()
         },
 
@@ -1629,6 +1663,7 @@
                     className: tool.state.className,
                     content: tool.state.content,
                     triggerOn: tool.state.triggerOn,
+                    hideOnMouseLeave: tool.state.hideOnMouseLeave,
                     parent: tool.state.parent,
                     xPositionsOrder: tool.state.xPositionsOrder,
                     yPositionsOrder: tool.state.yPositionsOrder,

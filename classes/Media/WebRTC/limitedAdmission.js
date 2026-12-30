@@ -4,7 +4,10 @@ const namespaces=new WeakMap();
 function forNamespace(ns){
     if(namespaces.has(ns))return namespaces.get(ns);
     const rooms=new Map();
-    const api={rooms,claim(room,sid,mode){
+    const api={rooms,
+    // the topology of a room that is in progress, or null if nobody is in it
+    mode(room){const entry=rooms.get(room);return entry?entry.mode:null;},
+    claim(room,sid,mode){
         let entry=rooms.get(room);
         if(entry&&entry.mode!==mode)return false;
         if(!entry)rooms.set(room,entry={mode,members:new Set()});

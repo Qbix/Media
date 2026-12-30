@@ -38,7 +38,12 @@ function Media_channel_response($params)
 
 	if ($publisherId) {
 		$stream = Streams::fetchOne(null, $publisherId, "Media/channel/".Q::ifset($uri, 'channelId', 'main'), true);
-		$channelColumn = Q::event('Media/channel/response/column', compact("stream"));
+		// Set by the "channel/:publisherId/videos" / ".../photos" routes
+		// (and their Fans pretty-route equivalents) as a static route field,
+		// the same mechanism "module"/"action" already arrive through --
+		// see Media/channel.js's own state.tab, which this ultimately drives.
+		$tab = Q::ifset($uri, 'tab', 'videos');
+		$channelColumn = Q::event('Media/channel/response/column', compact("stream", "tab"));
 		Media::$columns['channel'] = array(
 			'title' => $stream->title,
 			'column' => $channelColumn,

@@ -1,0 +1,74 @@
+/* Media/upload Tool
+ * Classes: .Media_upload_tool, .Media_upload_zone, .Media_upload_icon,
+ *   .Media_upload_label, .Media_upload_sub, .Media_upload_input,
+ *   .Media_upload_notice, .Media_upload_flow
+ *
+ * This tool only ever shows its own zone before a file type has been
+ * detected, then hands off to Media/videoUpload or Media/galleryUpload
+ * (each with its own CSS) -- .Media_upload_tool keeps centering that
+ * handoff content too, so the page doesn't jump to the top edge once a
+ * file is picked.
+ */
+
+.Media_upload_tool {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	min-height: 60vh;
+	width: 100%;
+	box-sizing: border-box;
+	padding: 32px 16px;
+	gap: 12px;
+}
+
+.Media_upload_zone {
+	width: 100%;
+	max-width: 480px;
+	box-sizing: border-box;
+	border: 2px dashed rgba(148,153,160,.35);
+	background: rgba(148,153,160,.05);
+	border-radius: 16px;
+	padding: 64px 40px;
+	text-align: center;
+	cursor: pointer;
+	user-select: none;
+	transition: border-color .2s, background .2s;
+}
+.Media_upload_zone:hover { border-color: rgba(148,153,160,.65); background: rgba(148,153,160,.09); }
+.Media_upload_dragover   { border-color: #9aa0a6 !important; background: rgba(148,153,160,.12) !important; }
+
+.Media_upload_icon {
+	font-size: 48px;
+	color: #9aa0a6;
+	margin-bottom: 16px;
+	line-height: 1;
+}
+
+.Media_upload_label {
+	font-size: 15px;
+	color: #e3e5e8;
+	margin-bottom: 6px;
+}
+
+.Media_upload_sub {
+	font-size: 10px;
+	color: #8a8f98;
+	letter-spacing: .1em;
+	text-transform: uppercase;
+}
+
+.Media_upload_input { display: none; }
+
+.Media_upload_notice {
+	width: 100%;
+	max-width: 480px;
+	box-sizing: border-box;
+	padding: 10px 14px;
+	border: 1px solid rgba(148,153,160,.35);
+	background: rgba(148,153,160,.08);
+	color: #c4c7cc;
+	font-size: 12px;
+	line-height: 1.5;
+	border-radius: 8px;
+}

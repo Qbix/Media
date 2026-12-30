@@ -2,6 +2,9 @@
     height: 100%;
     overflow: hidden;
 }
+.Media_presentation_commands_preview_dialog {
+    padding: 10px;
+}
 /* Media/presentation/commands tool */
 
 .Media_presentation_commands_tool {
@@ -265,6 +268,100 @@
 }
 .Media_presentation_commands_tool .Media_presentation_commands_proposal_cancel:hover {
     color: rgba(232,230,224,0.6);
+}
+
+.Media_presentation_commands_tool .Media_presentation_commands_proposal_preview_btn {
+    padding: 5px 12px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-family: ui-monospace, monospace;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    transition: all 0.15s;
+    -webkit-tap-highlight-color: transparent;
+    background: rgba(255,255,255,0.05);
+    color: rgba(232,230,224,0.55);
+    border: 1px solid rgba(255,255,255,0.12);
+}
+.Media_presentation_commands_tool .Media_presentation_commands_proposal_preview_btn:hover {
+    background: rgba(255,255,255,0.1);
+    color: #e8e6e0;
+}
+
+/* Countdown paused (host opened the Preview dialog) -- the real timer is
+   already cleared server-side (AI/veto/pause); this just hides the ring
+   so it doesn't sit frozen partway, which would misleadingly suggest it's
+   still running. */
+.Media_presentation_commands_tool .Media_presentation_commands_proposal_paused::after {
+    display: none;
+}
+
+/* ── Proposal preview dialog ──────────────────────────────────────────────
+   Q.Dialogs.push appends to document.body, outside .Media_presentation_
+   commands_tool -- the queue item's own .proposal_commit/.proposal_cancel
+   rules above are scoped to that ancestor and don't reach here, so the
+   shared button classNames get their own look under this dialog's class
+   instead of inheriting it. */
+
+/* Q.css's own .Q_notMobile .Q_overlay caps every dialog at max-width:500px
+   -- fine for a generic alert/confirm, but narrower than the card's own
+   max-width:860px (.Media_presentation_card_screen), so the card was
+   overflowing its dialog (a horizontal scrollbar inside Q_overflow, easy
+   to misread as the card just being cropped/cut off). The whole point of
+   a preview is seeing it at its real size, so the dialog grows to fit the
+   card instead of the card being squeezed down to a generic dialog's
+   default width. */
+.Media_presentation_commands_preview_dialog_overlay.Q_overlay {
+    /* !important: Q.css's .Q_notMobile .Q_overlay{max-width:500px} has the
+       same specificity (two classes) as this rule -- confirmed live that
+       without !important, source order alone wasn't reliably enough to
+       win. */
+    max-width: 920px !important;
+}
+
+/* Q_overlay's own default background (Q.css) is a light texture, not the
+   dark UI the queue item's own buttons (above) were styled for -- that
+   rgba(232,230,224,0.6) near-white text was nearly invisible against it.
+   Styled here for a light dialog background specifically. */
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_preview_card {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 16px;
+}
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_preview_actions {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+}
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_proposal_commit,
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_proposal_cancel {
+    padding: 8px 20px;
+    border-radius: 4px;
+    font-size: 0.85rem;
+    font-family: ui-monospace, monospace;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: all 0.15s;
+    -webkit-tap-highlight-color: transparent;
+}
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_proposal_commit {
+    background: #e8c547;
+    color: #3a2f08;
+    border-color: #c9a62f;
+    font-weight: 600;
+}
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_proposal_commit:hover {
+    background: #f0d05f;
+}
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_proposal_cancel {
+    background: transparent;
+    color: rgba(20,20,25,0.6);
+    border-color: rgba(0,0,0,0.18);
+}
+.Media_presentation_commands_preview_dialog_overlay .Media_presentation_commands_proposal_cancel:hover {
+    color: rgba(20,20,25,0.85);
+    background: rgba(0,0,0,0.04);
 }
 
 /* ── Chat region ── */

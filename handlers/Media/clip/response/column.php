@@ -123,7 +123,13 @@ function Media_clip_response_column(&$params, &$result)
 		'currency' => $status['currency']
 	));
 
-	$video = $stream->getAttribute('video');
+	// Falls back to the 'audio' attribute for a Media/episodeAudio stream
+	// (see Media/dropAudio/post.php) -- both kinds store the safecloud
+	// reference the same shape (source/rootCid/clipStart/clipEnd), just
+	// under a different attribute key, so every branch below (teaser,
+	// payment-gated manifest read, clip-bounded capability) already
+	// works unchanged for either kind once $video holds the right one.
+	$video = $stream->getAttribute('video') ?: $stream->getAttribute('audio');
 	if (Q::ifset($video, 'source', null) === 'safecloud') {
 		// Not auto-loaded app-wide — needed here so Q.Safecloud.* exists
 		// client-side when a safecloud clip is opened directly, not just

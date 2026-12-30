@@ -30,7 +30,8 @@ function Media_channel_response_column(&$params, &$result)
 	return Q::view('Media/column/channel.php', array(
 		'channelParams' => array(
 			'publisherId' => $stream->publisherId,
-			'streamName' => $stream->name
+			'streamName' => $stream->name,
+			'tab' => Q::ifset($params, 'tab', 'videos')
 		)
 	));
 }

@@ -26,10 +26,11 @@ function Media_episodeEdit_response($params)
 
 	// Same candidate-name resolution Media_clip_response uses, so this
 	// route accepts the exact same URLs Media/clip.js's "Edit video" link
-	// (tool.stream.url() + "/edit") produces.
+	// (tool.stream.url() + "/edit") produces -- for either a Media/episode
+	// or a Media/episodeAudio stream.
 	$stream = Streams_Stream::select()->where(array(
 		"publisherId" => $publisherId,
-		"name" => array("$clipId", "Media/clip/$clipId", "Media/episode/$clipId")
+		"name" => array("$clipId", "Media/clip/$clipId", "Media/episode/$clipId", "Media/episodeAudio/$clipId")
 	))->fetchDbRow();
 	if (empty($stream)) {
 		throw new Q_Exception_MissingRow(array('table' => 'stream', 'criteria' => "publisherId=$publisherId, clipId=$clipId"));
@@ -41,9 +42,23 @@ function Media_episodeEdit_response($params)
 		throw new Users_Exception_NotAuthorized();
 	}
 
-	$video = $episode->getAttribute('video') ?: array();
-	$rootCid = Q::ifset($video, 'rootCid', null);
+	// "audio" presence (not $episode->type) is the ground truth for which
+	// kind this episode is -- works the same whether the type ends up
+	// being "Media/episode" or "Media/episodeAudio".
+	$kind = $episode->getAttribute('audio') ? 'audio' : 'video';
+	$media = ($kind === 'audio')
+		? ($episode->getAttribute('audio') ?: array())
+		: ($episode->getAttribute('video') ?: array());
+	$rootCid = Q::ifset($media, 'rootCid', null);
 	$safecloud = $rootCid ? Media::safecloudVideoRead($rootCid) : null;
+	$action = ($kind === 'audio') ? 'Media/dropAudio' : 'Media/dropVideo';
+	// Passed through to Media/episodeForm under the same "videoDuration"
+	// key either way -- see Media/episodeForm.js's own doc comment: that
+	// field is really just "the media's duration in seconds," named for
+	// its first (video) caller.
+	$duration = ($kind === 'audio')
+		? floatval($episode->getAttribute('audioDuration', 0))
+		: floatval($episode->getAttribute('videoDuration', 0));
 
 	$payment = $episode->getAttribute('payment') ?: array();
 	$mechanisms = Q_Config::get('Media', 'episode', 'paymentMechanism', array('perStream', 'perMinute'));
@@ -66,10 +81,13 @@ function Media_episodeEdit_response($params)
 		Q_Config::get('Q', 'node', 'url', Q_Request::baseUrl()));
 
 	$text = Q_Text::get('Media/content');
-	Q_Response::setSlot('title', Q::ifset($text, 'episodeEdit', 'PageTitle', 'Edit video'));
+	Q_Response::setSlot('title', Q::ifset($text, 'episodeEdit', 'PageTitle',
+		$kind === 'audio' ? 'Edit audio episode' : 'Edit video'));
 
 	$content = Q::view('Media/content/episodeEdit.php', array(
 		'jetUrl' => $jetUrl,
+		'kind' => $kind,
+		'action' => $action,
 		'publisherId' => $episode->publisherId,
 		'streamName' => $episode->name,
 		'title' => $episode->title,
@@ -78,7 +96,7 @@ function Media_episodeEdit_response($params)
 		'visibility' => $episode->getAttribute('visibility') ?: 'public',
 		'posterUrl' => $episode->iconUrl(400),
 		'onSiteUrl' => $episode->url(),
-		'videoDuration' => floatval($episode->getAttribute('videoDuration', 0)),
+		'videoDuration' => $duration,
 		'priceStream' => floatval(Q::ifset($payment, 'amount', 0)),
 		'pricePerMinute' => floatval(Q::ifset($payment, 'perMinute', 0)),
 		'allowPerMinute' => $allowPerMinute,

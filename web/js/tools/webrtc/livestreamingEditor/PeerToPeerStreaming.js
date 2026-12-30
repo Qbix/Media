@@ -92,7 +92,7 @@ Q.Media.WebRTC.livestreaming.PeerToPeerStreaming = function (tool) {
             startBroadcastingBtn.addEventListener('click', function () {
                 if (!broadcastingCon.classList.contains('Q_working')) broadcastingCon.classList.add('Q_working');
                 tool.getOrCreateLivestreamStream().then(function () {
-                    Q.addScript('{{Media}}/js/tools/webrtc/broadcast.js', function () {
+                    Q.addScript(['{{Media}}/js/tools/webrtc/videoQuality.js', '{{Media}}/js/tools/webrtc/broadcast.js'], function () {
                         Q.req("Media/webcast", ["room"], function (err, response) {
                             var msg = Q.firstErrorMessage(err, response && response.errors);
 

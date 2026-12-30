@@ -307,6 +307,9 @@
     justify-content: center;
     align-items: center;
 }
+.Media_webrtc_desktop-screen ul.Media_webrtc_participants-list .Media_webrtc_participants-identity .Media_webrtc_participants-identity-avatar img{
+    max-width: 100%;
+}
 .Media_webrtc_desktop-screen ul.Media_webrtc_participants-list .Media_webrtc_participants-identity .Media_webrtc_participants-identity-name {
     display: flex;
     flex-direction: column;

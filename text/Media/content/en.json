@@ -4,9 +4,72 @@
     "Channels": "Channels",
     "Video": "Video",
     "Audio": "Audio",
+    "gallery": {
+        "Galleries": "Galleries",
+        "ChannelPhotosTitle": "{{1}}'s photos",
+        "PrivateGalleryTitle": "Private gallery",
+        "PrivateGallery": "This gallery is private.",
+        "BuyAccess": "Unlock all photos for {{amount}} {{currency}}",
+        "Loading": "Loading…",
+        "LoadFailed": "Could not load image.",
+        "EditGallery": "Edit gallery"
+    },
+    "galleryForm": {
+        "Title": "Title",
+        "Description": "Description",
+        "Visibility": "Visibility",
+        "Categories": "Categories",
+        "PriceGallery": "Full gallery price (credits, 0 = free)",
+        "ChangeCover": "Click to change cover photo",
+        "OnSiteLink": "Share link",
+        "Save": "Save",
+        "Saving": "Saving…",
+        "Delete": "Delete gallery",
+        "Deleting": "Deleting…",
+        "DeleteConfirm": "Delete this gallery? This cannot be undone."
+    },
+    "galleryUpload": {
+        "AddFirstPhoto": "Upload your first photo to begin",
+        "Publish": "Publish",
+        "NotReady": "Still preparing your upload — please wait a moment and try again.",
+        "PublishedTitle": "Gallery published",
+        "PublishedOn": "Published {{date}}",
+        "OnSiteLink": "Share link",
+        "Copy": "Copy",
+        "Close": "Close",
+        "Preparing": "Preparing…",
+        "Encrypting": "Encrypting…",
+        "Uploaded": "Uploaded",
+        "UploadFailed": "Upload failed"
+    },
+    "galleryPhoto": {
+        "NewPhoto": "Add photo",
+        "MarkTeaser": "Free preview photo",
+        "TeaserBadge": "Teaser",
+        "Preparing": "Preparing…",
+        "Encrypting": "Encrypting…",
+        "Uploaded": "Uploaded",
+        "UploadFailed": "Upload failed"
+    },
+    "dropGallery": {
+        "PageTitle": "Create a photo gallery"
+    },
+    "upload": {
+        "PageTitle": "Upload",
+        "DropLabel": "Drop a video, audio file, or photos here, or click to pick",
+        "DropSub": "Encrypted with AES-256-GCM · Stored on Safecloud Drops",
+        "UnsupportedType": "Please choose a video, audio, or image file.",
+        "VideoIgnoredOthers": "Only one video can be uploaded at a time — {{count}} other file(s) were ignored.",
+        "AudioIgnoredOthers": "Only one audio file can be uploaded at a time — {{count}} other file(s) were ignored.",
+        "FilesIgnoredUnsupported": "{{count}} unsupported file(s) were ignored."
+    },
+    "galleryEdit": {
+        "PageTitle": "Edit gallery"
+    },
     "categories": {
         "Clips": "Media Clips",
-        "Episodes": "Episodes"
+        "Episodes": "Episodes",
+        "Galleries": "Photo Galleries"
     },
     "presentation": {
         "PutTogether": "Will you be presenting? You can use this space to put together materials for your presentation. Use the Plus button.",
@@ -30,7 +93,10 @@
         "Unfollow": "Unfollow",
         "Share": "Share",
         "Follower": "follower",
-        "Followers": "followers"
+        "Followers": "followers",
+        "Videos": "Videos",
+        "Photos": "Photos",
+        "Audios": "Audios"
     },
     "NewClip": "Make a New Clip",
     "NewClipTitlePlaceholder": "Enter Clip Title",
@@ -210,6 +276,22 @@
             "micNotAllowed": "The host has restricted the use of the microphone in this room",
             "cameraNotAllowed": "The host has restricted the use of the camera in this room",
             "screenShareNotAllowed": "The host has restricted the use of the screen sharing in this room"
+        },
+        "diagnostics": {
+            "networkFair": "Unstable connection",
+            "networkPoor": "Poor connection",
+            "deviceFair": "Device is under load",
+            "devicePoor": "Device is overloaded",
+            "noticeDevice": "Your device is overloaded, so the call quality may suffer. Consider closing unused browser tabs and apps.",
+            "noticeNetwork": "Your connection is unstable, so others may see and hear you with delays.",
+            "dashboardTitle": "Call diagnostics",
+            "livestreamDashboardTitle": "Livestream diagnostics",
+            "settingsTab": "Diagnostics",
+            "livestreamOk": "Stream is OK",
+            "livestreamDevice": "Device overloaded",
+            "livestreamNetwork": "Unstable connection",
+            "livestreamNoticeDevice": "Your device can't keep up with the livestream: frames are dropped. Close other tabs and apps or use a simpler scene.",
+            "livestreamNoticeNetwork": "Your livestream connection is unstable: viewers may see freezes."
         },
         "settingsPopup": {
             "dialogTitle": "Video Settings",

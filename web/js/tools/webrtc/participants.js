@@ -117,9 +117,7 @@
                 webrtcSignalingLib.event.on('participantConnected', function (participant) {
                     log('controls: participantConnected');
 
-                    setRealName(participant, function (name) {
-                        tool.addItem(participant);
-                    });
+                    tool.addItem(participant);
                 });
                 webrtcSignalingLib.event.on('participantDisconnected', function (participant) {
                     tool.removeItem(participant);
@@ -137,6 +135,18 @@
                     tool.updateItem(webrtcSignalingLib.localParticipant());
                 });
                 webrtcSignalingLib.event.on('micDisabled', function () {
+                    tool.updateItem(webrtcSignalingLib.localParticipant());
+                });
+                webrtcSignalingLib.event.on('cameraEnabled', function () {;
+                    tool.updateItem(webrtcSignalingLib.localParticipant());
+                });
+                webrtcSignalingLib.event.on('cameraDisabled', function () {
+                    tool.updateItem(webrtcSignalingLib.localParticipant());
+                });
+                webrtcSignalingLib.event.on('screensharingEnabled', function () {
+                    tool.updateItem(webrtcSignalingLib.localParticipant());
+                });
+                webrtcSignalingLib.event.on('screensharingStopped', function () {
                     tool.updateItem(webrtcSignalingLib.localParticipant());
                 });
                 webrtcSignalingLib.event.on('audioMuted', function (participant) {;
@@ -157,53 +167,6 @@
                 webrtcSignalingLib.event.on('someonesMicEnabled', function (e) {
                     tool.hideMediaRequestIndicator(e, 'mic');
                 });
-
-                function setRealName(participant, callback) {
-                    var userId = participant.identity != null ? participant.identity.split('\t')[0] : null;
-                    if (userId != null) {
-
-                        var firstName;
-                        var lastName;
-                        var fullName = '';
-                        Q.Streams.get(userId, 'Streams/user/firstName', function (err, stream) {
-
-                            if (!stream || stream.fields == null) {
-                                if (callback != null) callback({ firstName: 'n/a', lastName: 'n/a' });
-                                return;
-                            }
-
-                            firstName = stream.fields.content;
-                            if (firstName != null) {
-                                fullName += firstName;
-                            }
-
-                            try {
-                                Q.Streams.get(userId, 'Streams/user/lastName', function (err, stream) {
-
-                                    if (!stream || !stream.fields) {
-                                        if (callback != null) callback({ firstName: firstName, lastName: '' });
-                                        return;
-                                    }
-
-                                    lastName = stream.fields.content;
-
-                                    if (lastName != null) {
-                                        fullName += ' ' + lastName;
-                                    }
-
-                                    participant.username = fullName;
-
-                                    if (callback != null) callback({ firstName: firstName, lastName: lastName });
-                                });
-
-                            } catch (e) {
-                                participant.username = fullName;
-                                if (callback != null) callback({ firstName: firstName, lastName: lastName });
-                            }
-
-                        });
-                    }
-                }
             },
             /**
              * Create participants popup that appears while pointer hovers users button on desktop/in modal box on mobile
@@ -398,7 +361,7 @@
                                     tool.webrtcSignalingLib.localMediaControls.disableAudio();
                                 } else {
                                     listItem.audioBtnEl.innerHTML = _controlsToolIcons.microphoneTransparent;
-                                    tool.webrtcSignalingLib.localMediaControls.enableAudio();
+                                    tool.webrtcSignalingLib.localMediaControls.enableAudioTracks({ triggeredByUserAction: true });
                                 }
                                 tool.state.controlsTool.updateControlBar();
 
@@ -717,18 +680,18 @@
                 var participantIdentityText = document.createElement('SPAN');
                 participantIdentityText.className = 'Media_webrtc_participants-identity-text';
                 participantIdentityName.appendChild(participantIdentityText);
-              
 
-                Q.Streams.Avatar.get(userId).then(function (avatar) {
-                    if (!avatar) {
-                        return;
-                    }
-                    participantIdentityText.textContent = avatar.displayName();
-                    var img = document.createElement('img');
-                    img.src = avatar.iconUrl(40);
-                    img.alt = '';
-                    participantIdentityIcon.appendChild(img);
-                });
+                function setAvatarAndName() {
+                    participantIdentityIcon.innerHTML = '';
+                    participantIdentityIcon.appendChild(roomParticipant.avatar.getImg());
+                    participantIdentityText.textContent = roomParticipant.username || '';
+                }
+                //infoLoaded always settles; until then nothing is shown
+                if (roomParticipant.infoLoaded) {
+                    roomParticipant.infoLoaded.then(setAvatarAndName);
+                } else {
+                    setAvatarAndName();
+                }
 
                 /*var audioVisualization = document.createElement('DIV')
                 audioVisualization.className = 'Media_webrtc_popup-visualization';

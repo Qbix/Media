@@ -119,4 +119,19 @@
   }
   .webrtc-limits-manager .limits-form-param .limits-form-input {
     display: table-cell;
+  }  .webrtc-limits-manager .limits-form-param .limits-form-label,
+  .webrtc-limits-manager .limits-form-param .limits-form-input {
+    vertical-align: top;
+  }
+  .webrtc-limits-manager .limits-form-hint {
+    font-size: 0.8em;
+    opacity: 0.7;
+    max-width: 320px;
+    margin-top: 2px;
+  }
+  .webrtc-limits-manager .limits-form-num-input {
+    width: 80px;
+  }
+  .webrtc-limits-manager input:disabled {
+    opacity: 0.5;
   }

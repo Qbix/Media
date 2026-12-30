@@ -20,6 +20,11 @@
 	 *   by Media_episodeEdit_response from the episode's own saved attributes.
 	 *   @param {String} [options.jetUrl]
 	 *   @param {String} [options.action='Media/dropVideo'] Q.req endpoint for the update POST.
+	 *   @param {String} [options.kind='video'] "video" | "audio" — normally filled in
+	 *     server-side by Media_episodeEdit_response from the fetched episode's own
+	 *     Streams type. Audio additionally gets the cover-art picker wired onto the
+	 *     form's poster (see enableCoverPicker()) — video's own poster comes from an
+	 *     auto-captured frame instead and is never made editable here.
 	 *   @param {String} options.publisherId
 	 *   @param {String} options.streamName
 	 *   @param {String} [options.title]
@@ -46,6 +51,7 @@
 	{
 		jetUrl: null,
 		action: "Media/dropVideo",
+		kind: "video",
 		publisherId: null,
 		streamName: null,
 		title: '',
@@ -96,6 +102,10 @@
 					}
 				}).activate(function () {
 					tool.formTool = this;
+
+					if (state.kind === 'audio' && tool.formTool.enableCoverPicker) {
+						tool.formTool.enableCoverPicker(state.publisherId, state.streamName);
+					}
 
 					if (state.manifest && state.rootKey
 					&& Q.Safecloud && Q.Safecloud.Client && Q.Safecloud.Client.createShareLink) {

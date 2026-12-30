@@ -55,8 +55,36 @@
     Q.Tool.define("Media/clip/search", function(options) {
         var tool = this;
 
+        // tool.state.layout defaults to null (see this tool's defaultOptions
+        // below) rather than baking in Q.getObject("Media.clip.clipSearchLayout", ...)
+        // directly there -- that object is built once, when Q.Tool.define()
+        // itself runs (at script-load time), which can race ahead of the
+        // page's own inline script that populates Q.plugins.Media.clip from
+        // Q_responseExtras, leaving Q.plugins.Media.clip undefined and the
+        // config value silently lost in favor of the "searchAndColumnTitle"
+        // fallback (this is exactly how Fans' local/app.json
+        // clipSearchLayout: "searchBarOnly" was getting ignored). Resolving
+        // it here instead, inside the constructor, runs fresh on every
+        // activation, safely after that inline script has already run.
+        if (!tool.state.layout) {
+            tool.state.layout = Q.getObject("Media.clip.clipSearchLayout", Q.plugins) || "searchAndColumnTitle";
+        }
+
+        // A server-rendered Media/categories tool (see this tool's own
+        // tool.php "categories" option) may already be sitting in
+        // tool.element, already activated by the page's own initial
+        // Q.activate() -- detach it before wiping tool.element below so
+        // the wipe doesn't tear it down, then buildUI() reinserts this
+        // same node (not a clone, so its already-wired behavior survives
+        // the move) right after the title once the new template is in place.
+        var categoriesSlot = tool.element.querySelector('.Media_clip_search_categories_slot');
+        if (categoriesSlot && categoriesSlot.parentNode === tool.element) {
+            tool.element.removeChild(categoriesSlot);
+        }
+        tool.categoriesSlot = categoriesSlot;
+
         tool.element.innerHTML = '';
-        
+
 
         // Named separately from the debounced wrapper below so the Enter-key
         // handler in buildUI() can trigger a search immediately (bypassing
@@ -174,7 +202,7 @@
     }, {
         dontShowMontage: true,
         currentSearchResult: [],
-        layout: Q.getObject("Media.clip.clipSearchLayout", Q.plugins) || "searchAndColumnTitle",
+        layout: null,
         title: "Episodes",
         placeholder: "Filter clips",
         resultsElementClass: null,
@@ -205,6 +233,17 @@
                 container.className = 'Media_clip_search Media_clip_search_layout_' + state.layout;
                 container.innerHTML = html;
                 tool.element.appendChild(container);
+
+                if (tool.categoriesSlot) {
+                    var titleEl = container.querySelector('.Media_clip_search_title');
+                    if (titleEl && titleEl.parentNode) {
+                        titleEl.parentNode.insertBefore(tool.categoriesSlot, titleEl.nextSibling);
+                    } else {
+                        // searchBarOnly layout has no title to put it
+                        // after -- put it at the very top instead.
+                        container.insertBefore(tool.categoriesSlot, container.firstChild);
+                    }
+                }
 
                 var searchInput = container.querySelector('.Media_clip_search_input_field');
                 var searchIcon = container.querySelector('.Media_clip_search_icons_search');

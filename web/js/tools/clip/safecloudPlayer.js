@@ -79,12 +79,19 @@
             var payment = Q.getObject("Media.clip.payment", Q.plugins) || {};
             var safecloudVideo = Q.getObject("Media.clip.video", Q.plugins);
             if (payment.required && !(safecloudVideo && safecloudVideo.teaser)) {
-                var videoRef = stream.getAttribute("video") || {};
+                // Falls back to 'audio' for a Media/episodeAudio stream —
+                // see the 'video' lookup just below for why.
+                var videoRef = stream.getAttribute("video") || stream.getAttribute("audio") || {};
                 tool.renderPaywall(payment, videoRef.rootCid);
                 return Q.handle(state.onPlayerReady, tool, [null]);
             }
 
-            var video = stream.getAttribute("video") || {};
+            // Falls back to the 'audio' attribute for a Media/episodeAudio
+            // stream (see Media/dropAudio/post.php) — both kinds store the
+            // safecloud reference the same shape (source/rootCid/url/
+            // clipStart/clipEnd), so everything below already works
+            // unchanged for either kind once 'video' holds the right one.
+            var video = stream.getAttribute("video") || stream.getAttribute("audio") || {};
             if (video.source === "safecloud" && safecloudVideo && safecloudVideo.manifest) {
                 // Safecloud-encrypted upload (see Media/videoUpload,
                 // Media/dropVideo) — plays via the same Safecloud/video
@@ -135,7 +142,15 @@
                         ? tool.handleTeaserEnd.bind(tool)
                         : undefined
                 }, state.qVideoOptions)).activate(function () {
-                    Q.handle(state.onPlayerReady, tool, [this]);
+                    // NOT `this` -- Media/clip/safecloudPlayer and Safecloud/video
+                    // are composed onto the SAME element (tool.element), and per
+                    // $.fn.activate's own doc comment, activate()'s callback gets
+                    // "the last[/first] tool to be activated" bound as `this` --
+                    // with two tools on one element that's ambiguous and in
+                    // practice resolves to the already-existing safecloudPlayer
+                    // tool itself, not the one just created here. Look the real
+                    // player tool up explicitly instead.
+                    Q.handle(state.onPlayerReady, tool, [Q.Tool.from(tool.element, "Safecloud/video")]);
                 });
             } else if (video.url) {
                 $(tool.element).tool("Q/video", Q.extend({
@@ -152,7 +167,9 @@
                     onPlaying: state.onPlaying,
                     onPlay: state.onPlay
                 }, state.qVideoOptions)).activate(function () {
-                    Q.handle(state.onPlayerReady, tool, [this]);
+                    // See the matching comment in the Safecloud/video branch above --
+                    // `this` here is not reliably the Q/video tool just created.
+                    Q.handle(state.onPlayerReady, tool, [Q.Tool.from(tool.element, "Q/video")]);
                 });
             } else {
                 Q.handle(state.onPlayerReady, tool, [null]);
@@ -311,7 +328,7 @@
                 // page itself failing, especially since it happens with no
                 // warning right as the video is still visibly paused on
                 // screen), not the instant the range ends.
-                var video = stream.getAttribute("video") || {};
+                var video = stream.getAttribute("video") || stream.getAttribute("audio") || {};
                 if (video.episodePublisherId && video.episodeStreamName) {
                     var episodeUrl = Q.url('clip/' + video.episodePublisherId + '/'
                         + video.episodeStreamName.split('/').pop());
@@ -338,7 +355,7 @@
             // already signed in.
             if (Q.Users.loggedInUserId()) {
                 var payment = Q.getObject("Media.clip.payment", Q.plugins) || {};
-                var video = stream.getAttribute("video") || {};
+                var video = stream.getAttribute("video") || stream.getAttribute("audio") || {};
                 tool.renderPaywall(payment, video.rootCid);
                 return;
             }

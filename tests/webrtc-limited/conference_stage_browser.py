@@ -19,13 +19,14 @@ with sync_playwright() as p:
         window.consent=[];window.captureCalls=[];window.lease=false;window.pendingResolve=null;window.previewTracks=[];
         const transport={self:()=> 'B',canPreview:()=>lease,consent:(...x)=>consent.push(x),publishPreview(t){this.previewTrack=t;return true},withdrawPreview(){this.previewTrack?.stop();this.previewTrack=null}};
         window.app={event,roomParticipants:()=>[local,remote],localParticipant:()=>local,limitedTransport:()=>transport};
-        window.stage=new Q.Media.WebRTC.LimitedConferenceStage({app,container:document.querySelector('main'),capture:(constraints)=>{captureCalls.push(constraints);return new Promise(resolve=>pendingResolve=()=>{const track=camera.clone();previewTracks.push(track);resolve(new MediaStream([track]));})}});
+        window.layoutChanges=0;window.stage=new Q.Media.WebRTC.LimitedConferenceStage({app,container:document.querySelector('main'),onLayoutChange:()=>layoutChanges++,capture:(constraints)=>{captureCalls.push(constraints);return new Promise(resolve=>pendingResolve=()=>{const track=camera.clone();previewTracks.push(track);resolve(new MediaStream([track]));})}});
         window.rev=0;window.apply=(grants,transitions=[],previews=[],snapshotConsent=true)=>{lease=previews.includes('B');event.dispatch('limitedStageState',{incarnation:'x',revision:++rev,serverNow:1000,roster:[{sid:'A',memberId:'a',snapshotConsent},{sid:'B',memberId:'b',snapshotConsent:false}],grants,transitions,previews,previewBudget:1});};
     }''')
     assert page.locator('.Media_limited_conference').count()==0
     page.evaluate("apply([{sid:'A',kinds:['video']}])")
     assert page.locator('.Media_limited_conference').count()==1
     assert page.locator('#legacy').count()==1
+    assert page.locator('#legacy').is_hidden() #one layout at a time: the stage hides the regular tiles
     page.wait_for_function("document.querySelector('.Media_limited_tile video')?.readyState>=2")
     page.wait_for_function("stage.view.snapshots.entries.size===1")
     assert page.locator('.Media_limited_tile video').evaluate('v=>v.muted && v.srcObject.getAudioTracks().length===0')
@@ -52,10 +53,14 @@ with sync_playwright() as p:
     assert page.locator('.Media_limited_stage .Media_limited_status').inner_text()=='Live · up next'
     page.get_by_role('button',name='Use standard layout').click()
     assert page.locator('.Media_limited_panel').is_hidden()
+    assert page.locator('#legacy').is_visible()
+    assert page.evaluate('layoutChanges')==1
     page.get_by_role('button',name='Show speaker stage').click()
     assert page.locator('.Media_limited_panel').is_visible()
+    assert page.locator('#legacy').is_hidden()
     page.evaluate("app.event.dispatch('beforeDisconnect');camera.stop()")
     assert page.locator('.Media_limited_conference').count()==0
     assert page.locator('#legacy').count()==1
+    assert page.locator('#legacy').is_visible()
     browser.close()
-print('PASS Chromium conference adapter: negotiated mounting, consent, late capture cancellation, preview, snapshot, duplicate tile prevention, layout toggle, disconnect')
+print('PASS Chromium conference adapter: negotiated mounting, consent, late capture cancellation, preview, snapshot, duplicate tile prevention, layout toggle hiding the regular layout, disconnect')

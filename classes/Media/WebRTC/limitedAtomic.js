@@ -49,6 +49,29 @@ class AtomicAllocator {
         this.broadcast(kind==='audio'?'micDisabled':'cameraDisabled',{fromSid:p.id});return true;
     }
     disable(p,kind,gen){if(this.release(p,kind,gen))this.update();}
+    // The host changed the slot counts during the call (Media/webrtc/updateLimits).
+    // The caller sets room.limits to the same counts first. More slots: people
+    // waiting in the queue get them now. Fewer slots: the newest holders over the
+    // new count are turned off now. Freeing a video slot of someone who also
+    // speaks frees the audio slot too, since a speaker always holds a video
+    // (camera or avatar) slot.
+    setLimits(limits){
+        if(this.closed||this.suspended)return false;
+        const next={audio:Number(limits.audio),video:Number(limits.video)},screen=Number(limits.screen);
+        if(kinds.some(k=>!Number.isSafeInteger(next[k])||next[k]<0)||!Number.isSafeInteger(screen)||screen<0)return false;
+        this.limits=next;
+        const held=(p,k)=>k==='audio'?track(p,'audio'):video(p);
+        const turnOff=(p,kind)=>{const t=track(p,kind);if(!t)return;
+            this.send(p,kind==='audio'?'forceTurnMicOff':'forceTurnCameraOff',{[kind==='audio'?'audioGeneration':'videoGeneration']:generation(t)});
+            this.release(p,kind,null,true);};
+        for(const k of kinds){
+            const newest=[...this.members.keys()].filter(p=>count(p,k)).sort((a,b)=>held(b,k).createdTime-held(a,k).createdTime);
+            for(const p of newest){if(this.usage()[k]<=next[k])break;
+                turnOff(p,'audio');if(k==='video')turnOff(p,'video');}
+        }
+        this.screens.setLimit(screen);
+        this.update();return true;
+    }
     cancelRequest(p,kind){const q=this.queue.get(p);if(!q)return;
         for(const event of [...q.events])if(!kind||requestKinds[event].includes(kind)){q.events.delete(event);this.answer(p,event,false);}
         if(!q.events.size)this.queue.delete(p);else q.wanted=new Set([...q.events].flatMap(event=>requestKinds[event]));this.update();}

@@ -74,6 +74,10 @@
 			css: "{{Media}}/css/tools/clipSearch.css",
 			text: ["Streams/content", "Media/content"]
 		},
+		"Media/categories": {
+			js: "{{Media}}/js/tools/categories.js",
+			css: "{{Media}}/css/tools/categories.css"
+		},
 		"Media/episode": {
 			js: "{{Media}}/js/tools/episode.js",
 			css: "{{Media}}/css/tools/episode.css"
@@ -81,6 +85,16 @@
 		"Media/videoUpload": {
 			js: "{{Media}}/js/tools/videoUpload.js",
 			css: "{{Media}}/css/tools/videoUpload.css",
+			text: ["Media/content"]
+		},
+		"Media/audioUpload": {
+			js: "{{Media}}/js/tools/audioUpload.js",
+			css: "{{Media}}/css/tools/audioUpload.css",
+			text: ["Media/content"]
+		},
+		"Media/upload": {
+			js: "{{Media}}/js/tools/upload.js",
+			css: "{{Media}}/css/tools/upload.css",
 			text: ["Media/content"]
 		},
 		"Media/episodeForm": {
@@ -97,6 +111,14 @@
 			js: "{{Media}}/js/tools/episode/preview.js",
 			css: "{{Media}}/css/tools/episodePreview.css"
 		},
+		"Media/episodeAudio/preview": {
+			js: "{{Media}}/js/tools/episodeAudio/preview.js",
+			// episodePreview.css is the one that actually defines
+			// .Media_episodes_cards's grid (columns/gaps) -- shared as-is,
+			// same reasoning as Media/gallery/preview's own identical
+			// comment just below.
+			css: ["{{Media}}/css/tools/episodePreview.css", "{{Media}}/css/tools/episodeAudioPreview.css"]
+		},
 		"Media/channel/preview": {
 			js: "{{Media}}/js/tools/channel/preview.js",
 			css: "{{Media}}/css/tools/channelPreview.css"
@@ -104,6 +126,41 @@
 		"Media/channel": {
 			js: "{{Media}}/js/tools/channel.js",
 			css: "{{Media}}/css/tools/channel.css"
+		},
+		"Media/galleryUpload": {
+			js: "{{Media}}/js/tools/galleryUpload.js",
+			css: "{{Media}}/css/tools/galleryUpload.css",
+			text: ["Media/content"]
+		},
+		"Media/galleryForm": {
+			js: "{{Media}}/js/tools/galleryForm.js",
+			css: "{{Media}}/css/tools/galleryForm.css",
+			text: ["Media/content"]
+		},
+		"Media/galleryView": {
+			js: "{{Media}}/js/tools/galleryView.js",
+			css: "{{Media}}/css/columns/gallery.css",
+			text: ["Media/content"]
+		},
+		"Media/galleryPhoto/album": {
+			js: "{{Media}}/js/tools/galleryPhoto/album.js",
+			css: "{{Media}}/css/tools/galleryPhoto.css"
+		},
+		"Media/galleryPhoto/preview": {
+			js: "{{Media}}/js/tools/galleryPhoto/preview.js",
+			css: "{{Media}}/css/tools/galleryPhoto.css",
+			text: ["Media/content"]
+		},
+		"Media/gallery/preview": {
+			js: "{{Media}}/js/tools/gallery/preview.js",
+			// episodePreview.css is the one that actually defines
+			// .Media_episodes_cards's grid (columns/gaps) -- shared as-is
+			// (see Media/channel.js's "photos" tab, which reuses that same
+			// container class/tool unchanged). Without it, landing directly
+			// on a channel's /photos URL would never load it at all, since
+			// Media/episode/preview (the OTHER tool that normally pulls it
+			// in) never activates on that tab.
+			css: ["{{Media}}/css/tools/episodePreview.css", "{{Media}}/css/tools/galleryPreview.css"]
 		},
 		"Media/feed": "{{Media}}/js/tools/feed.js",
 		"Media/feed/composer": "{{Media}}/js/tools/feed/composer.js",
@@ -117,6 +174,7 @@
 		"Media/webrtc/default/preview" : "{{Media}}/js/tools/webrtc/default/preview.js",
 		"Media/webrtc/call/preview" : "{{Media}}/js/tools/webrtc/call/preview.js",
 		"Media/webrtc/settings"  : "{{Media}}/js/tools/webrtc/webrtcSettings.js",
+		"Media/webrtc/diagnostics"  : "{{Media}}/js/tools/webrtc/diagnosticsDashboard.js",
 		"Media/webrtc/recordings"  : {
 			js: "{{Media}}/js/tools/webrtc/recordings.js",
 			css: "{{Media}}/css/tools/webrtcRecordings.css"
@@ -208,6 +266,26 @@
                     $(textfillTool.element).tool('Q/textfill').activate();
                 }, 2000);
             });*/
+		},
+		// Same Q.invoke()-based pattern as loadClip() above, just a "gallery/"
+		// url instead of "clip/" -- Q/columns' own Q.invoke.handlers entry
+		// (plugins/Q/web/js/tools/columns.js) is what actually decides,
+		// based on whether "trigger" sits inside a .Q_columns_column, between
+		// pushing/replacing an in-place column (AJAX-fetching this url
+		// through the normal Media/gallery response chain) or falling back
+		// to a plain dialog -- so a gallery card click opens in a column
+		// exactly the way a clip card click already does, with no special
+		// casing needed here.
+		loadGallery: function (galleryId, options) {
+			options = options || {};
+			var url = Q.url('gallery/' + (options.publisherId ? options.publisherId + '/' : '') + galleryId);
+			Q.invoke({
+				title: '&#8987 ...',
+				url: url,
+				trigger: options.trigger,
+				className: 'Media_galleryView_column',
+				replace: !!options.replace
+			});
 		},
 		pushFeedColumn: function (stream, $trigger, startDate, endDate) {
 			$trigger = $($trigger || this.element);
@@ -420,6 +498,74 @@
 				// same click -- nothing else to do here.
 
 				return false;
+			});
+		},
+
+		/**
+		 * Resolves the avatar+name to show for an episode's or gallery's
+		 * uploader byline: the uploader's own Media/channel/main stream's
+		 * icon and/or title, wherever each has been customized away from
+		 * Media/channel's own configured defaults ("Streams/category"
+		 * icon, "My Clips" title -- see config/streams.json); the
+		 * uploader's personal avatar/displayName fills in whichever of
+		 * the two the channel hasn't customized (today's original
+		 * behavior for that field only). The two fields are resolved
+		 * independently on purpose -- a channel that's only half set up
+		 * (e.g. a real custom icon but still the default "My Clips"
+		 * title) should still show its own icon, with just the name
+		 * filled in from the uploader's personal name, rather than
+		 * hiding a perfectly real channel icon just because the title
+		 * hasn't been changed yet.
+		 *
+		 * Shared between Media/clip.js's author byline and Media/
+		 * galleryView.js's own -- the exact same rule governs both.
+		 * @method channelAuthorInfo
+		 * @param {String} authorUserId the episode's/gallery's publisherId
+		 * @param {Q.Tool} tool used to retain the Media/channel/main stream
+		 *   for the tool's lifetime (so a Follow button wired onto it keeps
+		 *   updating a live object, not one evicted from cache mid-session)
+		 * @param {Function} callback(info) info = {name, iconUrl, channelStream}
+		 *   channelStream is null if the uploader has no Media/channel/main
+		 *   stream at all -- callers that link to the channel or show a
+		 *   Follow button already treat a null channelStream as "nothing
+		 *   to link to".
+		 */
+		channelAuthorInfo: function (authorUserId, tool, callback) {
+			Q.Streams.retainWith(tool).get(authorUserId, 'Media/channel/main', function (err) {
+				var channelStream = Q.Streams.isStream(this) ? this : null;
+
+				// Same "/Q/plugins/" built-in-icon-path detection Media/
+				// channel/preview.js's own mediaChannel row already uses
+				// to tell "still the default" apart from "an admin set a
+				// real one" -- stream.fields.icon holds an already-
+				// expanded platform path, not the short symbolic default
+				// name, so that's what has to be checked.
+				var hasOwnIcon = !!(channelStream && channelStream.fields.icon
+					&& channelStream.fields.icon.indexOf('/Q/plugins/') === -1);
+				// Media/channel/main's configured default title is the
+				// literal string "My Clips", written once into fields.title
+				// at stream-creation time and never re-derived -- an exact
+				// match reliably means "never renamed".
+				var hasOwnTitle = !!(channelStream && channelStream.fields.title
+					&& channelStream.fields.title !== 'My Clips');
+
+				if (hasOwnIcon && hasOwnTitle) {
+					return Q.handle(callback, null, [{
+						name: channelStream.fields.title,
+						iconUrl: channelStream.iconUrl(40),
+						channelStream: channelStream
+					}]);
+				}
+
+				Q.Streams.Avatar.get(authorUserId, function (err, avatar) {
+					var avatarIconUrl = (!err && avatar) ? avatar.iconUrl(40) : Q.Users.iconUrl(authorUserId, 40);
+					var avatarName = (!err && avatar) ? avatar.displayName() : authorUserId;
+					Q.handle(callback, null, [{
+						name: hasOwnTitle ? channelStream.fields.title : avatarName,
+						iconUrl: hasOwnIcon ? channelStream.iconUrl(40) : avatarIconUrl,
+						channelStream: channelStream
+					}]);
+				});
 			});
 		}
 	};
@@ -659,6 +805,64 @@
 		});
 	}
 	
+	/**
+	 * Client-side pre-flight for Media.uploading.fee (see
+	 * Media/before/Q_responseExtras.php, which mirrors the server config to
+	 * Q.plugins.Media.uploading.fee) -- meant to gate a drop zone BEFORE any
+	 * file is read/uploaded, not just before the draft-create POST, since
+	 * that POST only fires after Safecloud has already stored the file's
+	 * raw bytes. The server (Media::checkUploadFeeBalance(), called from
+	 * each dropVideo/dropAudio/dropGallery draft-create branch) re-checks
+	 * independently as a safety net -- this is only the primary, fast gate.
+	 * @method checkUploadFee
+	 * @param {string} kind One of "video", "audio", "photo"
+	 * @param {Function} callback Receives (allowed, fee, balance)
+	 */
+	Media.checkUploadFee = function (kind, callback) {
+		var fee = Q.getObject(["Media", "uploading", "fee", kind], Q.plugins) || {};
+		if (!fee.enabled || !fee.amount) {
+			return callback(true, fee, null);
+		}
+		Q.Assets.Credits.getStream(function (err) {
+			var balance = err ? 0 : this.getAttribute("amount");
+			callback(balance >= fee.amount, fee, balance);
+		});
+	};
+
+	/**
+	 * Shows the standard "you need N more credits" purchase dialog (the same
+	 * Q.Assets.Credits.buy() modal used everywhere else in this app), then
+	 * calls onSuccess once the user has topped up. Used by both the upload
+	 * pre-flight check (Media.checkUploadFee) and the needPayment retry path
+	 * on Publish (see Media/drop{Video,Audio,Gallery}/post.php, which do the
+	 * actual fee charge server-side via Media::chargeUploadFee()) -- this
+	 * only tops up the general wallet, it never pays toward any particular
+	 * destination itself, so there's no risk of double-charging on retry
+	 * (unlike Q.Assets.pay(), which always targets a specific toStream/
+	 * toUserId and would have performed the real charge a second time).
+	 * Credits.buy() prices its dialog in a real-world currency, not credits
+	 * directly, so this converts using the same exchange rate Q.Assets.pay()
+	 * itself uses for a "credits"-denominated shortfall.
+	 * @method buyMissingCredits
+	 * @param {Number} missingCredits
+	 * @param {Function} onSuccess
+	 * @param {Function} [onFailure]
+	 */
+	Media.buyMissingCredits = function (missingCredits, onSuccess, onFailure) {
+		var buyCurrency = Q.getObject(["Assets", "Credits", "defaultCurrency"], Q) || "USD";
+		var rate = Q.getObject(["exchange", buyCurrency], Q.Assets.Credits);
+		if (!rate) {
+			return Q.alert(Q.text.Assets.credits.ErrorInvalidCurrency.interpolate({ currency: buyCurrency }));
+		}
+		Q.Assets.Credits.buy({
+			missing: true,
+			currency: buyCurrency,
+			amount: missingCredits / rate,
+			onSuccess: onSuccess,
+			onFailure: onFailure
+		});
+	};
+
 	Media.openLivestreamTool = function (publisherId, streamName, options) {
 		if(!options) options = {};
 		return new Promise(function (resolve, reject) {
@@ -916,6 +1120,79 @@
 	}, 'Media-livestream-start');
 
 	Q.Streams.Chat.extensions.push('Media/webrtc/chat', 'Media/card/chat', 'Media/chart/chat');
+
+	/**
+	 * Registry of things that can be added to a chat from the + menu as a
+	 * "visualization" (cards, charts...). The chat extensions register their
+	 * composers here and share a single "Visualizations" menu item that opens
+	 * a picker dialog, instead of each adding its own item to the menu.
+	 * @class Media.Visualizations
+	 * @static
+	 */
+	Media.Visualizations = {
+		items: [],
+		/**
+		 * @method register
+		 * @param {Object} item
+		 * @param {String} item.key Unique key, registering the same key again replaces it
+		 * @param {String} item.title Label shown in the picker
+		 * @param {String} [item.emoji] Emoji shown beside the label
+		 * @param {Number} [item.weight=0] Lower weights are listed first
+		 * @param {Function} item.handler Called when the user picks this item
+		 */
+		register: function (item) {
+			for (var i = 0; i < this.items.length; ++i) {
+				if (this.items[i].key === item.key) {
+					this.items[i] = item;
+					return;
+				}
+			}
+			this.items.push(item);
+		},
+		/**
+		 * Adds the one shared menu item to a Streams/chat tool. Safe to call
+		 * from several extensions, only the first call adds the item.
+		 * @method addMenuItem
+		 * @param {Q.Tool} chatTool The Streams/chat tool
+		 */
+		addMenuItem: function (chatTool) {
+			var viz = this;
+			return chatTool.addMenuItem('visualizations', {
+				title:     'Visualizations',
+				emoji:     '📊',
+				className: 'Media_visualizations_chat',
+				handler:   function () { viz.pick(); }
+			});
+		},
+		/**
+		 * Opens the dialog listing all registered visualizations
+		 * @method pick
+		 */
+		pick: function () {
+			var $list = $('<ul class="Media_card_picker"></ul>');
+			var items = this.items.map(function (item, i) {
+				return { item: item, i: i };
+			}).sort(function (a, b) {
+				return ((a.item.weight || 0) - (b.item.weight || 0)) || (a.i - b.i);
+			});
+			Q.each(items, function (j, entry) {
+				var item = entry.item;
+				$('<li class="Media_card_picker_item"></li>')
+					.append($('<span class="Media_card_picker_emoji"></span>').text(item.emoji || ''))
+					.append($('<span class="Media_card_picker_title"></span>').text(item.title))
+					.on(Q.Pointer.fastclick, function () {
+						Q.Dialogs.pop();
+						item.handler();
+					})
+					.appendTo($list);
+			});
+			Q.Dialogs.push({
+				title: 'Visualizations',
+				className: 'Media_card_picker_dialog',
+				content: $list
+			});
+		}
+	};
 
 	Q.Template.set('Media/chat/webrtc/available',
 		'<div class="Streams_chat_webrtc_available">'+

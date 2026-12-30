@@ -35,10 +35,10 @@ function Media_clip_response($params)
 				));
 			}
 		} else {
-			// try to find stream among clips and episodes
+			// try to find stream among clips and episodes (video or audio)
 			$params['stream'] = $stream = Streams_Stream::select()->where(array(
 				"publisherId" => $publisherId,
-				"name" => array("$clipId", "Media/clip/$clipId", "Media/episode/$clipId")
+				"name" => array("$clipId", "Media/clip/$clipId", "Media/episode/$clipId", "Media/episodeAudio/$clipId")
 			))->fetchDbRow();
 			if (empty($stream)) {
 				throw new Exception("Clip not found");

@@ -1,0 +1,64 @@
+/* ---------- Media/categories: pills bar for episode listings ---------- */
+.Media_categories_bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 16px 4px;
+	overflow-x: auto;
+	scrollbar-width: none;
+	white-space: nowrap;
+	cursor: grab;
+	/* Drag-to-scroll (see web/js/tools/categories.js) drives scrollLeft
+	   itself from pointermove, for mouse AND touch alike -- "none" stops
+	   the browser's own native touch panning from also trying to handle
+	   the same gesture at the same time. */
+	touch-action: none;
+	-webkit-user-select: none;
+	user-select: none;
+}
+.Media_categories_bar_dragging,
+.Media_categories_bar_dragging .Media_categories_pill {
+	cursor: grabbing;
+}
+.Media_categories_bar::-webkit-scrollbar {
+	display: none;
+}
+.Media_categories_pill {
+	flex: 0 0 auto;
+	display: inline-block;
+	padding: 6px 14px;
+	border-radius: 8px;
+	background: var(--Media_categories_pill_bg, #eee);
+	color: var(--Media_categories_pill_color, #333);
+	font-size: 13px;
+	font-weight: 500;
+	line-height: 1.4;
+	text-decoration: none;
+	white-space: nowrap;
+	transition: background .15s, color .15s;
+}
+.Media_categories_pill:hover {
+	background: var(--Media_categories_pill_hover_bg, #ddd);
+}
+.Media_categories_pill:visited {
+	color: var(--Media_categories_pill_color, #333);
+}
+.Media_categories_pill.Q_selected,
+.Media_categories_pill.Q_selected:visited {
+	background: var(--Media_categories_pill_selected_bg, #0055ff);
+	color: var(--Media_categories_pill_selected_color, #fff);
+}
+
+.Media_clips_categoryFilter {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 16px 12px;
+	font-size: 13px;
+	color: var(--Media_categories_pill_color, #333);
+}
+.Media_clips_categoryFilter_clear {
+	color: var(--Media_categories_pill_selected_bg, #0055ff);
+	font-size: 16px;
+	text-decoration: none;
+}

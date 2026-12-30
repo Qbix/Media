@@ -1,0 +1,31 @@
+/* /meeting landing: "Instant meeting" / "Create for later" (see web/js/pages/meeting.js) */
+.Media_meeting_landing {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 70vh;
+    padding: 20px;
+    box-sizing: border-box;
+}
+.Media_meeting_landing_card {
+    text-align: center;
+    max-width: 480px;
+}
+.Media_meeting_landing_title {
+    font-size: 28px;
+    margin-bottom: 12px;
+}
+.Media_meeting_landing_text {
+    margin-bottom: 12px;
+    opacity: 0.8;
+}
+.Media_meeting_landing_buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 20px;
+}
+.Media_meeting_landing_buttons .Q_button {
+    min-width: 180px;
+}

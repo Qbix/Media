@@ -21,21 +21,15 @@ Q.Tool.define("Media/chart/chat", ["Streams/chat"], function (options) {
 
     if (!Q.Users.loggedInUserId()) return;
 
-    // // Bar chart
-    // tool.chatTool.addMenuItem('chart_bar', {
-    //     title:     'Bar chart',
-    //     icon:      '{{Q}}/img/icons/chart-bar.png',
-    //     className: 'Media_chart_chat_bar',
-    //     handler:   function () { _showBarComposer(); }
-    // });
-
-    // // Line chart
-    // tool.chatTool.addMenuItem('chart_line', {
-    //     title:     'Line chart',
-    //     icon:      '{{Q}}/img/icons/chart-line.png',
-    //     className: 'Media_chart_chat_line',
-    //     handler:   function () { _showLineComposer(); }
-    // });
+    Q.Media.Visualizations.register({
+        key: 'chart_bar',  title: 'Bar chart',  emoji: '📊', weight: 100,
+        handler: function () { _showBarComposer(); }
+    });
+    Q.Media.Visualizations.register({
+        key: 'chart_line', title: 'Line chart', emoji: '📈', weight: 101,
+        handler: function () { _showLineComposer(); }
+    });
+    Q.Media.Visualizations.addMenuItem(tool.chatTool);
 
     function _showBarComposer() {
         var $form = $('<div class="Media_chart_composer"></div>');

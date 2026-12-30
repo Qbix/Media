@@ -1,0 +1,426 @@
+/* Media/galleryUpload — upload/create flow (bootstrap first-photo zone,
+   then album + form together). Same design tokens/visual language as
+   Media/dropVideo's own videoUpload.css + episodeForm.css redesign --
+   duplicated here rather than shared across stylesheets (see
+   videoUpload.css's own note on why) so the gallery upload flow reads as
+   part of the same product, not a separately-styled afterthought. */
+.Media_galleryUpload_tool {
+	--gu-bg: #f4f3f8;
+	--gu-card: #ffffff;
+	--gu-card-2: #f1f0f5;
+	--gu-line: #e3e1ea;
+	--gu-line-2: #d7d4e0;
+	--gu-text: #1c1b22;
+	--gu-muted: #6b687a;
+	--gu-accent: #ff6b7d;
+	--gu-accent-hover: #ff8594;
+	--gu-accent-ink: #24070d;
+	--gu-ok: #1a9e4e;
+	--gu-err: #c0392b;
+	--gu-warn: #b36b00;
+	--gu-radius: 12px;
+
+	max-width: 480px;
+	margin: 0 auto;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	min-width: 50%;
+	font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+	color: var(--gu-text);
+	color-scheme: light;
+}
+.Media_galleryUpload_tool *,
+.Media_galleryUpload_tool *::before,
+.Media_galleryUpload_tool *::after { box-sizing: border-box; }
+
+@media (prefers-color-scheme: dark) {
+	.Media_galleryUpload_tool {
+		--gu-bg: #0e0d12;
+		--gu-card: #17161d;
+		--gu-card-2: #1b1a22;
+		--gu-line: #25232e;
+		--gu-line-2: #2c2a36;
+		--gu-text: #f3f1f7;
+		--gu-muted: #a7a3b5;
+		--gu-ok: #6ee7a8;
+		--gu-err: #ff8a80;
+		--gu-warn: #ffaa00;
+		color-scheme: dark;
+	}
+}
+
+/* Step 2 (album + form) needs the wide layout; step 1 (bootstrap) stays
+   centered/narrow -- same split videoUpload.css makes for its own two
+   steps. */
+.Media_galleryUpload_full.Media_galleryUpload_tool {
+	max-width: 1120px;
+	display: block;
+}
+
+/* ---------- Step 1: bootstrap "first photo" drop zone ---------- */
+/* Same shape/spacing as Safecloud/upload's own zone (videoUpload.css) so
+   this reads as a continuation of the very same upload affordance,
+   applied here to gallery's own first-photo markup instead of embedding
+   the Safecloud/upload tool. */
+.Media_galleryUpload_bootstrap {
+	width: 100%;
+}
+/* The single child .Media_galleryUpload_tool.Media_galleryUpload_bootstrap
+   actually centers (see its own `display: flex` row) -- without `width:
+   100%` here this wrapper would shrink to its content's width instead of
+   filling the centered 480px column, squeezing .Media_galleryUpload_firstZone
+   narrower than intended. */
+.Media_galleryUpload_bootstrapInner {
+	width: 100%;
+}
+.Media_galleryUpload_firstZone {
+	min-height: 200px;
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	border: 2px dashed var(--gu-line-2);
+	background: var(--gu-card-2);
+	border-radius: 20px;
+	padding: 48px 24px;
+	cursor: pointer;
+	transition: border-color .2s, background-color .2s;
+}
+.Media_galleryUpload_firstZone:hover {
+	border-color: var(--gu-accent);
+	background: var(--gu-card);
+}
+.Media_galleryUpload_firstZone.Media_galleryUpload_dragover {
+	border-color: var(--gu-accent) !important;
+	background: var(--gu-card) !important;
+}
+.Media_galleryUpload_firstIcon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 64px;
+	height: 64px;
+	margin: 0 auto 16px;
+	border-radius: 999px;
+	background: rgba(255, 107, 125, .12);
+	color: var(--gu-accent);
+	font-size: 32px;
+	line-height: 1;
+}
+.Media_galleryUpload_firstLabel {
+	font-size: 16px;
+	font-weight: 600;
+	color: var(--gu-text);
+	text-align: center;
+}
+/* Hidden until an upload is actually in progress -- matches Safecloud/
+   upload.css's own .Safecloud_upload_progress_row, which stays
+   `display: none` until its tool gets a .Safecloud_upload_hasFile class.
+   Without this, the empty track rendered as a stray gray bar below the
+   drop zone even while idle. */
+.Media_galleryUpload_progress {
+	display: none;
+	height: 6px;
+	width: 100%;
+	border-radius: 999px;
+	background: var(--gu-line-2);
+	margin-top: 16px;
+	overflow: hidden;
+}
+.Media_galleryUpload_bootstrapInner.Media_galleryUpload_uploading .Media_galleryUpload_progress {
+	display: block;
+}
+.Media_galleryUpload_progress_fill {
+	height: 100%;
+	width: 0%;
+	background: var(--gu-accent);
+	box-shadow: 0 0 8px rgba(255, 107, 125, .5);
+	border-radius: 999px;
+	transition: width 0.2s ease;
+}
+.Media_galleryUpload_status,
+.Media_galleryUpload_queueStatus {
+	text-align: center;
+	margin-top: 8px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--gu-muted);
+	min-height: 1em;
+}
+.Media_galleryUpload_status.working,
+.Media_galleryUpload_queueStatus.working { color: var(--gu-warn); }
+.Media_galleryUpload_status.ok,
+.Media_galleryUpload_queueStatus.ok { color: var(--gu-ok); }
+.Media_galleryUpload_status.error,
+.Media_galleryUpload_queueStatus.error { color: var(--gu-err); }
+
+/* ---------- Step 2: album + form ---------- */
+.Media_galleryUpload_queueStatus:empty { margin: 0; }
+
+.Media_galleryUpload_album {
+	margin-bottom: 24px;
+}
+/* Streams/related's own root element (Q.Tool's generic "ToolName_tool"
+   class) -- turned into a simple wrapping tile grid. Each tile's own
+   square/badge/teaser-toggle styling lives in galleryPhoto.css. */
+.Media_galleryUpload_album .Streams_related_tool {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+}
+.Media_galleryUpload_album .Media_galleryPhoto_preview,
+.Media_galleryUpload_album .Media_galleryPhoto_composer {
+	width: 150px;
+}
+
+.Media_galleryUpload_form {
+	width: 100%;
+}
+
+/* ---------- "Gallery published" dialog (Q.Dialogs) ---------- */
+/* Same design tokens/visual language as videoUpload.css's own published
+   dialog -- duplicated here for the same reason (Q.Dialogs mounts this
+   outside .Media_galleryUpload_tool, as a sibling overlay). */
+.Media_galleryUpload_publishedDialog {
+	--gu-bg: #f4f3f8;
+	--gu-card: #ffffff;
+	--gu-card-2: #f1f0f5;
+	--gu-line: #e3e1ea;
+	--gu-hover: #ececf2;
+	--gu-line-2: #d7d4e0;
+	--gu-text: #1c1b22;
+	--gu-muted: #6b687a;
+	--gu-accent: #ff6b7d;
+	--gu-accent-hover: #ff8594;
+	--gu-accent-ink: #24070d;
+	--gu-ok: #1a9e4e;
+	--gu-radius: 12px;
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	.Media_galleryUpload_publishedDialog {
+		--gu-bg: #0e0d12;
+		--gu-card: #17161d;
+		--gu-card-2: #1b1a22;
+		--gu-hover: #1f1e27;
+		--gu-line: #25232e;
+		--gu-line-2: #2c2a36;
+		--gu-text: #f3f1f7;
+		--gu-muted: #a7a3b5;
+		--gu-ok: #6ee7a8;
+		color-scheme: dark;
+	}
+}
+.Media_galleryUpload_publishedDialog.Q_overlay {
+	background: var(--gu-card);
+	border: 1px solid var(--gu-line);
+	border-radius: 20px;
+	box-shadow: 0 20px 60px rgba(0, 0, 0, .35);
+	font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+	overflow: hidden;
+}
+.Media_galleryUpload_publishedDialog.Q_fullscreen_dialog {
+	background: var(--gu-card);
+	font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+}
+.Media_galleryUpload_publishedDialog .Q_dialog_slot {
+	min-width: 320px;
+	max-width: 420px;
+}
+.Media_galleryUpload_publishedDialog .Q_title_slot,
+.Media_galleryUpload_publishedDialog .Q_dialog_title {
+	background: var(--gu-card) !important;
+	border-bottom: 1px solid var(--gu-line);
+	color: var(--gu-text) !important;
+	font-family: inherit;
+	font-size: 16px;
+	font-weight: 600;
+}
+.Media_galleryUpload_publishedDialog .Q_dialog_title * { color: inherit !important; }
+.Media_galleryUpload_publishedDialog .Q_close {
+	position: absolute;
+	top: 6px;
+	right: 10px;
+	width: 28px;
+	height: 28px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background-color: var(--gu-hover);
+	background-image: none;
+	border-radius: 50%;
+	z-index: 2;
+}
+.Media_galleryUpload_publishedDialog .Q_close::before {
+	content: "";
+	width: 14px;
+	height: 14px;
+	background: var(--gu-muted);
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center / contain no-repeat;
+	        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.Media_galleryUpload_publishedDialog .Q_close:hover { background-color: var(--gu-line-2); }
+.Media_galleryUpload_publishedDialog .Q_close:hover::before { background: var(--gu-text); }
+.Media_galleryUpload_publishedDialog .Q_dialog_content {
+	background: var(--gu-card);
+	color: var(--gu-text);
+}
+
+.Media_galleryUpload_published {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	padding: 20px;
+}
+.Media_galleryUpload_publishedSummary {
+	display: flex;
+	gap: 12px;
+	align-items: center;
+}
+/* Square, not 16:9 like videoUpload's own thumb -- matches the cover
+   photo's own aspect ratio everywhere else in this tool (galleryForm.css's
+   .Media_galleryForm_cover). */
+.Media_galleryUpload_publishedThumb {
+	flex: 0 0 auto;
+	width: 96px;
+}
+.Media_galleryUpload_publishedThumb img {
+	width: 100%;
+	aspect-ratio: 1 / 1;
+	object-fit: cover;
+	border-radius: var(--gu-radius);
+	display: block;
+	background: var(--gu-bg);
+}
+.Media_galleryUpload_publishedInfo {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.Media_galleryUpload_publishedTitle {
+	font-weight: 600;
+	font-size: 15px;
+	color: var(--gu-text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	-webkit-box-orient: vertical;
+}
+.Media_galleryUpload_publishedDate {
+	font-size: 12px;
+	color: var(--gu-muted);
+	margin-top: 4px;
+}
+.Media_galleryUpload_publishedLinks {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.Media_galleryUpload_publishedLinkRow {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.Media_galleryUpload_publishedLinkLabel {
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--gu-muted);
+}
+.Media_galleryUpload_publishedLinkValue {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 44px;
+	padding: 0 4px 0 14px;
+	border: 1px solid var(--gu-line);
+	border-radius: var(--gu-radius);
+	background: var(--gu-bg);
+}
+.Media_galleryUpload_publishedLinkRow a {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 14px;
+	color: var(--gu-accent);
+	text-decoration: none;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.Media_galleryUpload_publishedLinkRow a:hover { color: var(--gu-accent-hover); }
+
+.Media_galleryUpload_publishedCopy {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+	border: 0;
+	border-radius: 9px;
+	background: var(--gu-card-2);
+	color: var(--gu-muted);
+	font-size: 0; /* hides the "⧉" glyph, icon drawn below */
+	cursor: pointer;
+	transition: background-color .15s, color .15s;
+}
+.Media_galleryUpload_publishedCopy::before {
+	content: "";
+	width: 16px;
+	height: 16px;
+	background: currentColor;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M5 15V6a2 2 0 0 1 2-2h8'/%3E%3C/svg%3E") center / contain no-repeat;
+	        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M5 15V6a2 2 0 0 1 2-2h8'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.Media_galleryUpload_publishedCopy:hover {
+	background: var(--gu-line-2);
+	color: var(--gu-text);
+}
+.Media_galleryUpload_publishedCopy.Media_galleryUpload_publishedCopied {
+	color: var(--gu-ok);
+}
+.Media_galleryUpload_publishedCopy.Media_galleryUpload_publishedCopied::before {
+	-webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+	        mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+}
+.Media_galleryUpload_publishedFooter {
+	display: flex;
+	justify-content: flex-end;
+	padding-top: 6px;
+	border-top: 1px solid var(--gu-line);
+}
+.Media_galleryUpload_publishedDialog .Q_button.Media_galleryUpload_publishedClose,
+.Media_galleryUpload_publishedDialog .Media_galleryUpload_publishedClose {
+	height: 48px;
+	margin: 0;
+	padding: 0 28px;
+	border: 0 !important;
+	border-radius: var(--gu-radius) !important;
+	background: var(--gu-accent) !important;
+	background-image: none !important;
+	box-shadow: none !important;
+	color: var(--gu-accent-ink) !important;
+	font-family: inherit;
+	font-size: 15px;
+	font-weight: 600;
+	text-shadow: none;
+	cursor: pointer;
+	transition: background-color .15s;
+}
+.Media_galleryUpload_publishedDialog .Media_galleryUpload_publishedClose:hover {
+	background: var(--gu-accent-hover) !important;
+}
+
+@media (max-width: 640px) {
+	.Media_galleryUpload_album .Media_galleryPhoto_preview,
+	.Media_galleryUpload_album .Media_galleryPhoto_composer {
+		width: calc(50% - 6px);
+	}
+}

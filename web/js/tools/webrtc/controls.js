@@ -298,53 +298,6 @@
                 var tool = this;
                 log('controls: declareEventsHandlers');
 
-                function setRealName(participant, callback) {
-                    var userId = participant.identity != null ? participant.identity.split('\t')[0] : null;
-                    if (userId != null) {
-
-                        var firstName;
-                        var lastName;
-                        var fullName = '';
-                        Q.Streams.get(userId, 'Streams/user/firstName', function (err, stream) {
-
-                            if (!stream || stream.fields == null) {
-                                if (callback != null) callback({ firstName: 'n/a', lastName: 'n/a' });
-                                return;
-                            }
-
-                            firstName = stream.fields.content;
-                            if (firstName != null) {
-                                fullName += firstName;
-                            }
-
-                            try {
-                                Q.Streams.get(userId, 'Streams/user/lastName', function (err, stream) {
-
-                                    if (!stream || !stream.fields) {
-                                        if (callback != null) callback({ firstName: firstName, lastName: '' });
-                                        return;
-                                    }
-
-                                    lastName = stream.fields.content;
-
-                                    if (lastName != null) {
-                                        fullName += ' ' + lastName;
-                                    }
-
-                                    participant.username = fullName;
-
-                                    if (callback != null) callback({ firstName: firstName, lastName: lastName });
-                                });
-
-                            } catch (e) {
-                                participant.username = fullName;
-                                if (callback != null) callback({ firstName: firstName, lastName: lastName });
-                            }
-
-                        });
-                    }
-                }
-
                 function removeActiveLivestreamingClass() {
                     let webcastIsActive = tool.livestreamingEditorTool.broadcastClient != null && tool.livestreamingEditorTool.broadcastClient.socket() != null && tool.livestreamingEditorTool.broadcastClient.socket().connected;
                     log('removeActiveLivestreamingClass 0', tool.livestreamingEditorTool.broadcastClient)
@@ -398,6 +351,9 @@
                     tool.updateControlBar();
                 });
                 tool.webrtcSignalingLib.event.on('cameraDisabled', function () {
+                    tool.updateControlBar();
+                });
+                tool.webrtcSignalingLib.event.on('screensharingEnabled', function () {
                     tool.updateControlBar();
                 });
                 tool.webrtcSignalingLib.event.on('cameraToggled', function () {

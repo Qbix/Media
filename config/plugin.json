@@ -2,7 +2,7 @@
 	"Q": {
 		"pluginInfo": {
 			"Media": {
-				"version": "0.4.5",
+				"version": "0.4.6",
 				"compatible": "0.1",
 				"requires": {
 					"Q": "1.0",
@@ -43,7 +43,8 @@
 			"Streams/message/Streams/join": ["Media/after/Streams_message_Streams_join"],
 			"Streams/message/Streams/leave": ["Media/after/Streams_message_Streams_leave"],
 			"Streams/message/Media/livestream/start": ["Media/after/Streams_message_Media_livestream_start"],
-			"Streams/message/Media/livestream/stop": ["Media/after/Streams_message_Media_livestream_stop"]
+			"Streams/message/Media/livestream/stop": ["Media/after/Streams_message_Media_livestream_stop"],
+			"Streams/create/Media/gallery": ["Media/after/Streams_create_Media_gallery"]
 		},
 		"text": {
 			"Media": {
@@ -61,11 +62,18 @@
             "Media/youtube/webhook": {"module": "Media", "action": "yt"},
 			"livestream/:publisherId/:livestreamId": { "module": "Media", "action": "livestream" },
 			"livestream/:publisherId/:livestreamId[]": {"module": "Media", "action": "livestream"},
+		    "meeting/:code": { "module": "Media", "action": "meeting" },
+		    "meeting/diagnostics": { "module": "Media", "action": "webrtcDiagnostics" },
 		    "meeting": { "module": "Media", "action": "meeting" },
 		    "clipEditor": { "module": "Media", "action": "clipEditor" },
             "Media/clipEditor/webhook": {"module": "Media", "action": "clipEditor"},
 		    "livestreamAuth": { "module": "Media", "action": "livestreamAuth" },
 			"Media/dropVideo": {"module": "Media", "action": "dropVideo"},
+			"Media/dropAudio": {"module": "Media", "action": "dropAudio"},
+			"Media/dropGallery": {"module": "Media", "action": "dropGallery"},
+			"media/safecloud/upload": {"module": "Media", "action": "upload"},
+			"gallery/:publisherId/:galleryId": {"module": "Media", "action": "gallery"},
+			"gallery/:publisherId/:galleryId/edit": {"module": "Media", "action": "galleryEdit"},
 			"games": {"module":  "Media", "action":  "games"},
 			"games/:publisherId/:clipId": {"module":  "Media", "action":  "games"},
 		    "callCenter": { "module": "Media", "action": "callCenter" },
@@ -80,7 +88,10 @@
 			"channels/:publisherId": {"module": "Media", "action": "channels"},
 			"channel": {"module": "Media", "action": "channel"},
 			"channel/:publisherId": {"module": "Media", "action": "channel"},
-			"channel/:publisherId/:channelId": {"module": "Media", "action": "channel"}
+			"channel/:publisherId/:channelId": {"module": "Media", "action": "channel"},
+			"channel/:publisherId/videos": {"module": "Media", "action": "channel", "tab": "videos"},
+			"channel/:publisherId/photos": {"module": "Media", "action": "channel", "tab": "photos"},
+			"channel/:publisherId/audios": {"module": "Media", "action": "channel", "tab": "audios"}
 		},
 		"web": {
 			"contentSecurityPolicy": {
@@ -96,6 +107,21 @@
 			"Media/clip": {
 				"sizes": ["40", "50", "80", "200", "400", "x400", "400x"],
 				"defaultSize": "50",
+				"maxStretch": 40
+			},
+			"Media/episodeAudio": {
+				"sizes": ["40", "50", "80", "200", "400", "x400", "400x"],
+				"defaultSize": "50",
+				"maxStretch": 40
+			},
+			"Media/gallery": {
+				"sizes": ["40", "50", "80", "200", "400", "x400", "400x"],
+				"defaultSize": "50",
+				"maxStretch": 40
+			},
+			"Media/galleryPhoto": {
+				"sizes": ["40", "50", "80", "200", "400", "x400", "400x"],
+				"defaultSize": "200",
 				"maxStretch": 40
 			}
 		}
@@ -206,6 +232,14 @@
 					}
 				}
 			},
+			"Media/card/stat":       { "emoji": "📊", "create": true },
+			"Media/card/glossary":   { "emoji": "📖", "create": true },
+			"Media/card/quote":      { "emoji": "💬", "create": true },
+			"Media/card/profile":    { "emoji": "👤", "create": true },
+			"Media/card/article":    { "emoji": "📰", "create": true },
+			"Media/card/comparison": { "emoji": "⚖️", "create": true },
+			"Media/chart/bar":       { "emoji": "📊", "create": true },
+			"Media/chart/line":      { "emoji": "📈", "create": true },
 			"Streams/chat": {
 				"emoji": "💬",
 				"create": true,
@@ -437,6 +471,62 @@
 				"url": "{{baseUrl}}/clip/{{publisherId}}/{{streamName.[2]}}",
 				"syncRelations": ["from"]
 			},
+			"Media/episodeAudio": {
+				"emoji": "🎧",
+				"defaults": {
+					"icon": "{{Media}}/img/icons/Media/episodeAudio",
+					"title": "Untitled Audio Episode",
+					"readLevel": 40,
+					"writeLevel": 23,
+					"adminLevel": 20
+				},
+				"create": true,
+				"close": true,
+				"edit": [
+					"title",
+					"content",
+					"attributes"
+				],
+				"uri": "Media/clip publisherId={{publisherId}} clipId={{streamName.[2]}}",
+				"url": "{{baseUrl}}/clip/{{publisherId}}/{{streamName.[2]}}",
+				"syncRelations": ["from"]
+			},
+			"Media/gallery": {
+				"emoji": "🖼️",
+				"defaults": {
+					"icon": "{{Media}}/img/icons/Media/episode",
+					"title": "Untitled Gallery",
+					"readLevel": 40,
+					"writeLevel": 23,
+					"adminLevel": 20
+				},
+				"create": true,
+				"close": true,
+				"edit": [
+					"title",
+					"content",
+					"icon",
+					"attributes"
+				],
+				"uri": "Media/gallery publisherId={{publisherId}} galleryId={{streamName.[2]}}",
+				"url": "{{baseUrl}}/gallery/{{publisherId}}/{{streamName.[2]}}",
+				"syncRelations": ["from"]
+			},
+			"Media/galleryPhoto": {
+				"emoji": "📷",
+				"defaults": {
+					"icon": "{{Media}}/img/icons/Media/clip",
+					"title": "Photo",
+					"readLevel": 40,
+					"writeLevel": 23,
+					"adminLevel": 20
+				},
+				"create": false,
+				"edit": [
+					"icon",
+					"attributes"
+				]
+			},
 			"Media/movie": {
 				"emoji": "📽️",
 				"create": true
@@ -626,10 +716,17 @@
 				"perMinute": 0 /* price per minute of watching, when set directly (perMinute-only mechanism) */
 			}
 		},
+		"gallery": {
+			"payment": { /* default price offered on the Media/dropGallery upload form; 0 = free/disabled */
+				"currency": "credits",
+				"amount": 0 /* one-time price to unlock every non-teaser photo */
+			}
+		},
 		"pageSizes": {
 			"clips": 50,
 			"channels": 50,
-			"feeds": 100
+			"feeds": 100,
+			"galleries": 50
 		},
 		"episodes": {
 			"clips": [

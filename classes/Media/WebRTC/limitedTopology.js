@@ -14,6 +14,7 @@ class LimitedTopology {
         if(!Number.isSafeInteger(prewarmMs)||prewarmMs<0||prewarmMs>60000)throw Error('Invalid stage prewarm');
         if(typeof preserveStageDelay!=='boolean')throw Error('Invalid stage delay option');
         Object.assign(this,{emit,now,prewarmMs,preserveStageDelay,maxMembers,audioLimit,videoLimit,screenLimit,transitionVideoSlots,treeFanout});
+        this.configuredTransitionVideoSlots=transitionVideoSlots;
         this.failedLinks=new Map();this.distribution={};
         this.incarnation=randomUUID();this.revision=0;this.members=new Map();this.grants=new Map();this.screenGenerations=new Map();this.edges=new Map();this.reservations=[];this.previews=[];this.timer=null;this.closed=false;
         this.routeTransitions=new Map();this.routeCommits=new Set();
@@ -21,6 +22,13 @@ class LimitedTopology {
     join(p){if(this.closed||this.members.has(p.sid)||this.members.size>=this.maxMembers)return false;
         this.members.set(p.sid,{...p,memberId:randomUUID(),snapshotConsent:false,previewConsent:false});this.reconcile();return true;}
     leave(sid){if(!this.members.delete(sid))return;this.grants.delete(sid);this.screenGenerations.delete(sid);for(const key of this.failedLinks.keys())if(JSON.parse(key).includes(sid))this.failedLinks.delete(key);this.reservations=this.reservations.filter(r=>r.incoming!==sid&&r.outgoing!==sid);this.reconcile();}
+    // Slot counts changed during the call. The allocator has already taken away
+    // the slots over the new counts; the next setState publishes the new budgets.
+    setLimits({audio,video,screen}){
+        if(!Number.isSafeInteger(audio)||audio<0||!Number.isSafeInteger(video)||video<0||!Number.isSafeInteger(screen)||screen<0)throw Error('Explicit finite media budgets required');
+        this.audioLimit=audio;this.videoLimit=video;this.screenLimit=screen;
+        this.transitionVideoSlots=Math.min(this.configuredTransitionVideoSlots,video);
+    }
     permitted(sid,kind){const a=this.members.get(sid)?.access;return !!(a?.isAdmin||a?.permissions?.includes(kind==='audio'?'mic':kind==='screen'?'screen':'camera'));}
     setState(grants,reservations=[]){
         if(this.closed)return;

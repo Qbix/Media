@@ -1,8 +1,18 @@
 @import "icons.css";
 
-.Media_column_clips {
+.Media_column_clips,
+.Media_column_galleries {
 	box-sizing: border-box;
 	text-align: center;
+}
+/* Generic default -- apps restyle this to match their own section-title
+   look (e.g. Fans.css points it at the same look as its own
+   .Fans_clips_mostViewed_title/.Fans_clips_mostRecent_title). */
+.Media_galleries_title {
+	text-align: left;
+	font-weight: 700;
+	margin: 10px 0;
+	padding: 0 10px;
 }
 html.Media_clip #content .Q_button {
 	height: 40px;
@@ -126,24 +136,28 @@ input[name=query].Media_feedChooser_input, input[name=query].Media_feedChooser_i
 .Q_notMobile.Media_channel .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_0,
 .Q_notMobile.Media_clips .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_0,
 .Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_0,
+.Q_notMobile.Media_gallery .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_0,
 .Q_notMobile.Media_channels .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_0,
 .Q_notMobile.Media_channel .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_0,
 .Q_notMobile.Media_clips .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_0,
-.Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_0 {
+.Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_0,
+.Q_notMobile.Media_gallery .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_0 {
 	min-width: 30%;
 	width: 30%;
 }
 .Q_notMobile.Media_channels .Q_columns_stretchFirstColumn[data-column-count='4'] .Q_column_0,
 .Q_notMobile.Media_channel .Q_columns_stretchFirstColumn[data-column-count='4'] .Q_column_0,
 .Q_notMobile.Media_clips .Q_columns_stretchFirstColumn[data-column-count='4'] .Q_column_0,
-.Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='4'] .Q_column_0 {
+.Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='4'] .Q_column_0,
+.Q_notMobile.Media_gallery .Q_columns_stretchFirstColumn[data-column-count='4'] .Q_column_0 {
 	min-width: 25%;
 	width: 25%;
 }
 .Q_notMobile.Media_channels .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_1,
 .Q_notMobile.Media_channel .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_1,
 .Q_notMobile.Media_clips .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_1,
-.Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_1 {
+.Q_notMobile.Media_clip .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_1,
+.Q_notMobile.Media_gallery .Q_columns_stretchFirstColumn[data-column-count='2'] .Q_column_1 {
 	width: calc(70% - var(--column-margin));
 }
 .Q_notMobile.Media_channels .Q_columns_stretchFirstColumn[data-column-count='3'] .Q_column_1,

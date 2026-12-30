@@ -1,0 +1,238 @@
+/* Media/galleryView — gallery display page (grid, lock overlays, buy
+   button, lightbox). Theme-agnostic: currentColor mixes + app CSS
+   variables only -- same convention clip.css's own "PLAYERONLY" tokens
+   use (see that file's own comment), deliberately NOT a hardcoded
+   light/dark pair behind prefers-color-scheme like this file used to
+   have. That approach only reacted to the OS-level color scheme; it
+   stayed a solid white box on an app like Fans that forces its own dark
+   theme through its own CSS variables regardless of OS preference
+   (confirmed live: --gv-bg's light default always won, since Fans never
+   matches prefers-color-scheme: dark itself). Setting no background/color
+   here at all means this tool just inherits whatever the surrounding
+   column/page already is -- light or dark -- exactly like clip.css's
+   player/meta/about blocks do; apps that want pixel-exact parity with
+   their own theme (e.g. Fans re-pointing --clip-muted at --dk-muted)
+   override these same tokens, same pattern. */
+.Media_galleryView_tool {
+	--gv-accent: var(--button-bg-color, #ff6b7d);
+	--gv-accent-ink: var(--tabs-color, #24070d);
+	--gv-line: color-mix(in srgb, currentColor 12%, transparent);
+	--gv-hover: color-mix(in srgb, currentColor 7%, transparent);
+	--gv-muted: color-mix(in srgb, currentColor 60%, transparent);
+	--gv-lock-bg: rgba(0, 0, 0, 0.45);
+
+	/* max-width: 980px; */
+	margin: 0 auto;
+	padding: 24px 16px 48px;
+}
+
+.Media_galleryView_description {
+	color: var(--gv-muted);
+	margin-bottom: 16px;
+	white-space: pre-wrap;
+}
+
+/* Channel info (left) / Edit+Share (right), directly under the
+   description -- same layout idea as Media/clip.js's own
+   .Media_clip_meta row (see its own CSS comments in clip.css). */
+.Media_galleryView_meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 10px 0 20px;
+	flex-wrap: wrap;
+}
+.Media_galleryView_meta_author {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+.Media_galleryView_author_link {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	color: inherit;
+	text-decoration: none;
+}
+.Media_galleryView_author_icon {
+	width: 44px;
+	height: 44px;
+	border-radius: 50%;
+	flex: none;
+}
+.Media_galleryView_author_info {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.Media_galleryView_author_name {
+	font-size: 15px;
+	font-weight: 700;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.Media_galleryView_author_followersCount {
+	font-size: 12px;
+	color: var(--gv-muted);
+}
+.Media_galleryView_meta_author .Media_channel_follow {
+	flex: none;
+}
+.Media_galleryView_meta_actions {
+	flex: 0 0 auto;
+	display: flex;
+	gap: 8px;
+}
+/* No room for avatar+name and two action pills on one line at phone
+   widths -- same wrap-onto-its-own-row treatment clip.css gives
+   .Media_clip_meta_actions. */
+.Q_mobile .Media_galleryView_meta_actions {
+	flex-basis: 100%;
+	justify-content: flex-start;
+}
+.Media_galleryView_meta_actions .Media_galleryView_edit,
+.Media_galleryView_meta_actions .Media_galleryView_share_btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 36px;
+	padding: 0 16px;
+	margin: 0;
+	border-radius: 999px;
+	background: var(--gv-hover);
+	color: inherit;
+	font-size: 13.5px;
+	font-weight: 600;
+	text-decoration: none;
+	border: none;
+	cursor: pointer;
+	transition: background .15s;
+}
+.Media_galleryView_meta_actions .Media_galleryView_edit:hover,
+.Media_galleryView_meta_actions .Media_galleryView_share_btn:hover {
+	background: color-mix(in srgb, currentColor 14%, transparent);
+	text-decoration: none;
+}
+
+.Media_galleryView_grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+	gap: 10px;
+	margin-bottom: 20px;
+}
+.Media_galleryView_cell {
+	position: relative;
+	aspect-ratio: 1 / 1;
+	border-radius: 8px;
+	overflow: hidden;
+	background: var(--gv-line);
+	cursor: pointer;
+}
+.Media_galleryView_cell img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+}
+.Media_galleryView_cell.Media_galleryView_locked {
+	cursor: default;
+}
+.Media_galleryView_lockOverlay {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 28px;
+	color: #fff;
+	background: var(--gv-lock-bg);
+}
+
+/* Chat tool, directly under the photo grid -- same minimal treatment
+   clip.css gives Media/clip's own chat tool (a plain full-width flex
+   child, own internal scroll for the message log). */
+.Media_galleryView_chat {
+	margin-top: 20px;
+}
+.Media_galleryView_chat .Streams_chat_tool {
+	width: 100%;
+}
+.Media_galleryView_chat .Streams_chat_tool .Streams_chat_messages {
+	overflow-y: auto;
+}
+
+.Media_galleryView_buy {
+	display: block;
+	width: 100%;
+	max-width: 360px;
+	margin: 0 auto;
+	padding: 14px 20px;
+	border-radius: 999px;
+	border: none;
+	font-size: 15px;
+	font-weight: 600;
+	background: var(--gv-accent);
+	color: var(--gv-accent-ink);
+	cursor: pointer;
+}
+.Media_galleryView_buy:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+.Media_galleryView_buy_status {
+	text-align: center;
+	color: var(--gv-muted);
+	margin-top: 8px;
+	font-size: 13px;
+}
+
+/* Q.css's generic .Q_overlay caps non-mobile dialogs at max-width: 500px,
+   with .Q_dialog_content's own overflow-x: hidden -- fine for a form or
+   a confirm dialog, but here the <img> below can easily end up WIDER than
+   that once it's scaled to fit max-height: 85vh (its width then follows
+   from its own aspect ratio, independent of the dialog). Confirmed live:
+   a 1600x1200 test image scaled to 765px tall renders at 1020px wide,
+   inside a 496px-wide content box with overflow-x: hidden -- most of the
+   photo was simply clipped off both sides, exactly as reported. Raising
+   the dialog's own max-width well past anything max-height: 85vh could
+   ever produce removes the clipping; the <img>'s own max-width/max-height
+   below are what actually constrain its final size. */
+.Media_galleryView_lightbox_dialog.Q_overlay {
+	max-width: 95vw;
+	width: auto;
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+}
+.Media_galleryView_lightbox_dialog .Q_dialog_content {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: visible;
+	background: #000;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+}
+.Media_galleryView_lightbox_loading {
+	color: #fff;
+	padding: 40px;
+}
+.Media_galleryView_lightbox_img {
+	max-width: 90vw;
+	max-height: 85vh;
+	display: block;
+}
+
+.Media_galleryView_chat {
+    margin: 0px 4px;
+    background: var(--dk-elevated);
+    border-radius: var(--dk-radius);
+    padding: 10px;
+}
+.Media_galleryView_chat input[type="text"]{
+    color: white;
+}

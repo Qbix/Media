@@ -1826,23 +1826,20 @@
                 var card = document.createElement('div');
                 card.className = 'Media_presentation_commands_proposal';
                 card.dataset.proposalId = proposal.proposalId;
+                // Kept on the element (not just closed over) so _previewProposal
+                // can get back to the full proposal from a plain card lookup --
+                // mirrors how _removeProposal already looks cards up by id.
+                card._proposal = proposal;
 
                 var label = (proposal.visualizationType || 'proposal').replace(/_/g, ' ');
-                var preview = '';
-                var d = proposal.visualizationData || {};
-                if (d.term) preview = d.term;
-                else if (d.value && d.label) preview = d.value + ' — ' + d.label;
-                else if (d.title) preview = d.title;
-                else if (d.quote) preview = '"' + d.quote.slice(0, 60) + (d.quote.length > 60 ? '…' : '') + '"';
-                else if (d.left && d.right) preview = (d.left.label || '') + ' vs ' + (d.right.label || '');
-                else if (d.credit) preview = d.credit;
-                else if (d.html) preview = 'HTML slide (' + d.html.length + ' chars)';
+                var preview = _proposalPreviewText(proposal.visualizationData || {});
 
                 card.innerHTML =
                     '<div class="Media_presentation_commands_proposal_type">' + label + '</div>' +
                     '<div class="Media_presentation_commands_proposal_preview">' + String(preview).encodeHTML() + '</div>' +
                     '<div class="Media_presentation_commands_proposal_actions">' +
                     '  <button class="Media_presentation_commands_proposal_commit" data-id="' + proposal.proposalId + '">Show</button>' +
+                    '  <button class="Media_presentation_commands_proposal_preview_btn" data-id="' + proposal.proposalId + '">Preview</button>' +
                     '  <button class="Media_presentation_commands_proposal_cancel" data-id="' + proposal.proposalId + '">Skip</button>' +
                     '</div>' +
                     '<div class="Media_presentation_commands_proposal_timer"></div>';
@@ -1862,12 +1859,13 @@
 
                 // Buttons
                 card.querySelector('.Media_presentation_commands_proposal_commit').addEventListener('click', function () {
-                    _qEmit('AI/veto/commit', { proposalId: proposal.proposalId });
-                    tool._removeProposal(proposal.proposalId);
+                    tool._commitProposal(proposal.proposalId);
                 });
                 card.querySelector('.Media_presentation_commands_proposal_cancel').addEventListener('click', function () {
-                    _qEmit('AI/veto/cancel', { proposalId: proposal.proposalId });
-                    tool._removeProposal(proposal.proposalId);
+                    tool._skipProposal(proposal.proposalId);
+                });
+                card.querySelector('.Media_presentation_commands_proposal_preview_btn').addEventListener('click', function () {
+                    tool._previewProposal(proposal, card);
                 });
             },
 
@@ -1878,6 +1876,135 @@
                 var tick = card.dataset.tick;
                 if (tick) clearInterval(parseInt(tick));
                 card.parentNode.removeChild(card);
+            },
+
+            /**
+             * Approve a proposal -- shared by the queue item's own "Show"
+             * button and the preview dialog's "Show" button, so both paths
+             * commit identically (posts the durable canvas message, which
+             * Streams/chat already renders as a history entry -- see
+             * Media_card_chat_messageHandler in card/chat.js).
+             * @method _commitProposal
+             * @param {String} proposalId
+             */
+            _commitProposal: function (proposalId) {
+                _qEmit('AI/veto/commit', { proposalId: proposalId });
+                this._removeProposal(proposalId);
+            },
+
+            /**
+             * Reject a proposal -- shared by the queue item's own "Skip"
+             * button and the preview dialog's "Skip" button.
+             * @method _skipProposal
+             * @param {String} proposalId
+             */
+            _skipProposal: function (proposalId) {
+                _qEmit('AI/veto/cancel', { proposalId: proposalId });
+                this._removeProposal(proposalId);
+            },
+
+            /**
+             * Host clicked "Preview": stop the auto-commit countdown (both
+             * the server's real timer, via AI/veto/pause, and the queue
+             * item's own visual ring) and open a dialog showing the actual
+             * rendered card plus Show/Skip buttons. Per the feature spec,
+             * this pause has no expiry -- closing the dialog without
+             * choosing leaves the proposal queued indefinitely until the
+             * host explicitly commits or skips it (from either the dialog
+             * or the queue item itself; both call the same
+             * _commitProposal/_skipProposal either way).
+             * @method _previewProposal
+             * @param {Object} proposal
+             * @param {HTMLElement} card
+             */
+            _previewProposal: function (proposal, card) {
+                var tool = this;
+                var tick = card.dataset.tick;
+                if (tick) clearInterval(parseInt(tick));
+                card.classList.add('Media_presentation_commands_proposal_paused');
+                _qEmit('AI/veto/pause', { proposalId: proposal.proposalId });
+                tool._openProposalPreviewDialog(proposal);
+            },
+
+            /**
+             * Render the actual visualization card (not just the queue's
+             * one-line text summary) inside a dialog, with its own
+             * Show/Skip buttons.
+             *
+             * cardEl DOES need the .Media_presentation_card_screen class
+             * (confirmed live: without it, a comparison/bar-chart/etc card
+             * rendered with its content permanently invisible, NOT a CSS
+             * loading problem) -- almost every card's inner content (bar
+             * rows, comparison columns, stat values...) fades in via a CSS
+             * animation keyed to --Media-item-fade-ease/--Media-bar-delay-base/
+             * etc, and those custom properties are only ever defined under
+             * a .Media_presentation_card_screen/.Media_presentation_chart_screen
+             * ancestor (see cards.css's own "Shared element-animation
+             * variables" rule) -- without it, var(--Media-item-fade-ease)
+             * resolves to nothing, which invalidates the WHOLE animation
+             * declaration, leaving the element stuck at its base opacity:0
+             * forever. The class also conveniently brings the same
+             * frosted-glass/padding/max-width look the card has on the
+             * real shared screen. Its one unwanted side effect -- a
+             * dormant transform:translateY(-50%), normally masked by the
+             * entrance animation holding transform elsewhere (see
+             * _fitCardToPercent's own comment on this same rule) -- is
+             * neutralized directly below, since nothing here holds
+             * transform the way Media_rise does on the live canvas.
+             * @method _openProposalPreviewDialog
+             * @param {Object} proposal
+             */
+            _openProposalPreviewDialog: function (proposal) {
+                var tool = this;
+                var toolName = _PROPOSAL_PREVIEW_DISPLAY_TOOLS[proposal.visualizationType];
+                var $content = $('<div class="Media_presentation_commands_preview_dialog"></div>');
+                var $cardSlot = $('<div class="Media_presentation_commands_preview_card"></div>').appendTo($content);
+
+                if (toolName) {
+                    var cardEl = Q.Tool.prepare(
+                        'div', toolName,
+                        Q.extend({}, proposal.visualizationData, { inline: true }),
+                        null, tool.prefix
+                    );
+                    cardEl.className += ' Media_presentation_card_screen';
+                    cardEl.style.transform = 'none';
+                    $cardSlot.append(cardEl);
+                } else {
+                    $cardSlot.text(_proposalPreviewText(proposal.visualizationData || {}) || 'No preview available for this type.');
+                }
+
+                var $actions = $(
+                    '<div class="Media_presentation_commands_proposal_actions Media_presentation_commands_preview_actions">' +
+                    '  <button class="Media_presentation_commands_proposal_commit">Show</button>' +
+                    '  <button class="Media_presentation_commands_proposal_cancel">Skip</button>' +
+                    '</div>'
+                ).appendTo($content);
+
+                var dialogEl = Q.Dialogs.push({
+                    title: (proposal.visualizationType || 'Preview').replace(/_/g, ' '),
+                    className: 'Media_presentation_commands_preview_dialog_overlay',
+                    content: $content,
+                    apply: true
+                    // No explicit Q.activate call for cardEl, and no
+                    // onActivate needed -- the Q/dialog plugin (via
+                    // Q/overlay) already runs Q.activate on its own
+                    // content once opened, which picks up cardEl (a
+                    // Q.Tool.prepare'd-but-not-yet-activated placeholder)
+                    // the same way any other tool nested in dialog content
+                    // would be. No beforeClose handling needed either --
+                    // closing without choosing (X, Esc, backdrop)
+                    // intentionally leaves the proposal queued with its
+                    // timer already paused above.
+                });
+
+                $actions.find('.Media_presentation_commands_proposal_commit').on(Q.Pointer.fastclick, function () {
+                    tool._commitProposal(proposal.proposalId);
+                    Q.Dialogs.close(dialogEl);
+                });
+                $actions.find('.Media_presentation_commands_proposal_cancel').on(Q.Pointer.fastclick, function () {
+                    tool._skipProposal(proposal.proposalId);
+                    Q.Dialogs.close(dialogEl);
+                });
             },
 
             // ── Coaching strip (host only) ─────────────────────────────────────────
@@ -1929,5 +2056,54 @@
         var qs = Q.Socket.get('/Q', '');
         if (qs) qs.socket.emit(event, data);
     }
+
+    /**
+     * One-line human-readable summary of a proposal's visualizationData,
+     * for the queue item's own compact row and as a text fallback inside
+     * the preview dialog when streamType has no renderable preview tool.
+     * @param {Object} d visualizationData
+     * @return {String}
+     */
+    function _proposalPreviewText(d) {
+        d = d || {};
+        var preview = '';
+        if (d.term) preview = d.term;
+        else if (d.value && d.label) preview = d.value + ' — ' + d.label;
+        else if (d.title) preview = d.title;
+        else if (d.quote) preview = '"' + d.quote.slice(0, 60) + (d.quote.length > 60 ? '…' : '') + '"';
+        else if (d.left && d.right) preview = (d.left.label || '') + ' vs ' + (d.right.label || '');
+        else if (d.credit) preview = d.credit;
+        else if (d.html) preview = 'HTML slide (' + d.html.length + ' chars)';
+        return preview;
+    }
+
+    // visualizationType -> presentation-wrapper-tool-name, for rendering
+    // an actual card inside the proposal preview dialog. A proposal as
+    // received here (AI/veto/show) only ever has visualizationType +
+    // visualizationData -- NOT streamType, which AI/classes/AI/CardCommit.js
+    // only computes server-side, at commit time, from its own TYPE_MAP
+    // (visualizationType -> streamType). This map composes that TYPE_MAP
+    // together with Media/presentation.js's _showInlineCard displayTools
+    // map (streamType -> wrapper tool) into one direct
+    // visualizationType -> wrapper-tool lookup, skipping the
+    // intermediate streamType this context never has. Duplicated rather
+    // than shared, since all three tools (here, CardCommit.js,
+    // presentation.js) load independently with no existing shared
+    // constant for either mapping -- keep in sync with both if either
+    // changes.
+    var _PROPOSAL_PREVIEW_DISPLAY_TOOLS = {
+        stat:       'Media/presentation/card/stat',
+        glossary:   'Media/presentation/card/glossary',
+        profile:    'Media/presentation/card/profile',
+        quote:      'Media/presentation/card/quote',
+        article:    'Media/presentation/card/article',
+        comparison: 'Media/presentation/card/comparison',
+        barChart:   'Media/presentation/chart/bar',
+        lineChart:  'Media/presentation/chart/line',
+        map:        'Places/directions',
+        slide:      'Media/presentation/card/slide',
+        graph:      'Q/visualization/graph',
+        table:      'Q/visualization/table'
+    };
 
 })(Q, Q.jQuery, window);

@@ -42,7 +42,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'stat',
             type:  'Media/card/stat',
             title: 'Stat card',
-            icon:  '{{Q}}/img/icons/stat.png',
+            emoji: '📊',
             fields: [
                 { name: 'value',  label: 'Number',  placeholder: '4.2' },
                 { name: 'unit',   label: 'Unit',    placeholder: 'T' },
@@ -56,7 +56,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'glossary',
             type:  'Media/card/glossary',
             title: 'Definition',
-            icon:  '{{Q}}/img/icons/glossary.png',
+            emoji: '📖',
             fields: [
                 { name: 'term',       label: 'Term',       placeholder: 'LIDAR' },
                 { name: 'definition', label: 'Definition', placeholder: 'Light detection and ranging...', textarea: true },
@@ -69,7 +69,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'quote',
             type:  'Media/card/quote',
             title: 'Quote',
-            icon:  '{{Q}}/img/icons/quote.png',
+            emoji: '💬',
             fields: [
                 { name: 'quote',   label: 'Quote',   placeholder: '"The best way to..."', textarea: true },
                 { name: 'speaker', label: 'Speaker', placeholder: 'Sam Altman' },
@@ -81,7 +81,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'profile',
             type:  'Media/card/profile',
             title: 'Profile',
-            icon:  '{{Q}}/img/icons/profile.png',
+            emoji: '👤',
             fields: [
                 { name: 'name',    label: 'Name',    placeholder: 'Andrej Karpathy' },
                 { name: 'handle',  label: 'Handle',  placeholder: '@karpathy' },
@@ -95,7 +95,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'article',
             type:  'Media/card/article',
             title: 'Article',
-            icon:  '{{Q}}/img/icons/article.png',
+            emoji: '📰',
             fields: [
                 { name: 'title',       label: 'Headline',  placeholder: 'AI investment surges...' },
                 { name: 'publication', label: 'Source',    placeholder: 'Bloomberg' },
@@ -109,7 +109,7 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
             key:   'comparison',
             type:  'Media/card/comparison',
             title: 'Comparison',
-            icon:  '{{Q}}/img/icons/comparison.png',
+            emoji: '⚖️',
             fields: [
                 { name: 'left.label',  label: 'Left label',  placeholder: 'OpenAI' },
                 { name: 'left.value',  label: 'Left value',  placeholder: '$157B' },
@@ -119,20 +119,18 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
         }
     ];
 
+    // Register each card type with the shared Visualizations picker, which
+    // appears as a single item in the + menu.
     Q.each(cards, function (i, card) {
-        tool.chatTool.addMenuItem('card_' + card.key, {
-            title:     card.title,
-            icon:      card.icon,
-            className: 'Media_card_chat_' + card.key,
-            handler:   _makeHandler(card)
+        Q.Media.Visualizations.register({
+            key:     'card_' + card.key,
+            title:   card.title,
+            emoji:   card.emoji,
+            weight:  i,
+            handler: function () { _showComposer(card); }
         });
     });
-
-    function _makeHandler(card) {
-        return function () {
-            _showComposer(card);
-        };
-    }
+    Q.Media.Visualizations.addMenuItem(tool.chatTool);
 
     function _showComposer(card) {
         var $form = $('<div class="Media_card_composer"></div>');
@@ -216,12 +214,19 @@ Q.Tool.define("Media/card/chat", ["Streams/chat"], function (options) {
 // This handler is registered via Media.patch.js Q.Tool.define.options('Streams/chat').
 //
 // Called by Streams/chat with: (message, onRefresh)
-//   message.fields.instructions — JSON with { visualizationType, visualizationData, streamType }
+//   message.instructions — JSON with { visualizationType, visualizationData, streamType }
+//     (NOT message.fields.instructions -- unlike the Node.js-side
+//     Streams.Message, which stores raw fields under .fields, the
+//     browser-side Streams.Message constructor (Streams.js) flattens
+//     fields directly onto the instance itself. message.fields.instructions
+//     threw here uncaught -- silently leaving the chat preview area empty,
+//     since Streams/chat's caller (chat.js) catches whatever this throws
+//     and falls back to the message's own (empty, for this type) content.)
 //   onRefresh(html)              — pass rendered HTML back to Streams/chat
 
-Media_card_chat_messageHandler = function (message, onRefrsh) {
+Media_card_chat_messageHandler = function (message, onRefresh) {
     var instr = {};
-    try { instr = JSON.parse(message.fields.instructions || '{}'); } catch (e) {}
+    try { instr = JSON.parse(message.instructions || '{}'); } catch (e) {}
 
     var type   = instr.visualizationType || 'card';
     var data   = instr.visualizationData || {};
@@ -249,52 +254,159 @@ Media_card_chat_messageHandler = function (message, onRefrsh) {
     var imgHtml = '';
     var imgUrl  = data.imageUrl || data.leftImageUrl;
     if (imgUrl) {
-        imgHtml = '<img class="Media_card_chat_thumb" src="' + Q.encodeHTML(imgUrl) + '"'
+        imgHtml = '<img class="Media_card_chat_thumb" src="' + String(imgUrl).encodeHTML() + '"'
             + ' onerror="this.style.display=\'none\'" loading="lazy">';
     }
 
-    var instrJson   = Q.encodeHTML(message.fields.instructions || '{}');
-    var streamTypeE = Q.encodeHTML(stream);
-    var typeE       = Q.encodeHTML(type);
-    var summaryE    = Q.encodeHTML(summary || type);
+    var instrJson   = String(message.instructions || '{}').encodeHTML();
+    var streamTypeE = String(stream).encodeHTML();
+    var typeE       = String(type).encodeHTML();
+    var summaryE    = String(summary || type).encodeHTML();
+    // Carried through so a later "Show on screen" replay (which can happen
+    // long after this message was posted, e.g. browsing old chat history)
+    // can tell the server which stream to post the replayed card to,
+    // instead of relying on the sender's AI transcription session still
+    // being alive and bound to their current socket id -- that session is
+    // only rebound on reconnect while the mic is actively on (see
+    // commands.js's _handleSocketReconnect), so it silently goes stale for
+    // exactly this kind of delayed, not-mic-related action.
+    var publisherIdE = String(message.publisherId || '').encodeHTML();
+    var streamNameE  = String(message.streamName || '').encodeHTML();
 
     var html =
         '<div class="Media_card_chat_preview" data-instructions="' + instrJson + '"'
         + ' data-stream-type="' + streamTypeE + '"'
         + ' data-viz-type="' + typeE + '"'
-        + ' title="Click to show on canvas">'
+        + ' data-publisher-id="' + publisherIdE + '"'
+        + ' data-stream-name="' + streamNameE + '"'
+        + ' title="Click to preview">'
         + imgHtml
         + '<span class="Media_card_chat_icon">' + icon + '</span>'
         + '<span class="Media_card_chat_type">' + typeE + '</span>'
         + '<span class="Media_card_chat_summary">' + summaryE + '</span>'
-        + '<button class="Media_card_chat_replay" type="button">▶ Show</button>'
+        + '<button class="Media_card_chat_replay" type="button">👁 Preview</button>'
         + '</div>';
 
     onRefresh(html);
 };
 
-// Event delegation for replay button clicks — wired once per page load
+// visualizationType -> presentation-wrapper-tool-name, for rendering an
+// actual card inside this dialog. Duplicated from
+// Media/presentation/commands.js's own _PROPOSAL_PREVIEW_DISPLAY_TOOLS
+// (see its doc comment for why this isn't shared across the three files
+// that each need some form of this map) -- keep in sync if either changes.
+var _CARD_CHAT_PREVIEW_DISPLAY_TOOLS = {
+    stat:       'Media/presentation/card/stat',
+    glossary:   'Media/presentation/card/glossary',
+    profile:    'Media/presentation/card/profile',
+    quote:      'Media/presentation/card/quote',
+    article:    'Media/presentation/card/article',
+    comparison: 'Media/presentation/card/comparison',
+    barChart:   'Media/presentation/chart/bar',
+    lineChart:  'Media/presentation/chart/line',
+    map:        'Places/directions',
+    slide:      'Media/presentation/card/slide',
+    graph:      'Q/visualization/graph',
+    table:      'Q/visualization/table'
+};
+
+// Opens a dialog showing the actual rendered card for a historical chat
+// preview -- reuses the same CSS (Media_presentation_commands_preview_dialog_overlay
+// and friends) as Media/presentation/commands.js's own proposal-preview
+// dialog, since both show the same kind of thing (a card, plus action
+// buttons) inside a Q.Dialogs overlay, and commands.css is already loaded
+// on any page that has this chat tool (they're used together).
+function _openCardChatPreviewDialog(instr, publisherId, streamName) {
+    var toolName = _CARD_CHAT_PREVIEW_DISPLAY_TOOLS[instr.visualizationType];
+    var content = document.createElement('div');
+    content.className = 'Media_presentation_commands_preview_dialog';
+    var cardSlot = document.createElement('div');
+    cardSlot.className = 'Media_presentation_commands_preview_card';
+    content.appendChild(cardSlot);
+
+    if (toolName) {
+        // Same transform:none fix as the proposal preview dialog -- the
+        // dormant translateY(-50%) on Media_presentation_card_screen is
+        // normally masked by the Media_rise entrance animation on the
+        // live canvas, which nothing here runs.
+        var cardEl = Q.Tool.prepare(
+            'div', toolName,
+            Q.extend({}, instr.visualizationData, { inline: true }),
+            null
+        );
+        cardEl.className += ' Media_presentation_card_screen';
+        cardEl.style.transform = 'none';
+        cardSlot.appendChild(cardEl);
+    } else {
+        cardSlot.textContent = 'No preview available for this type.';
+    }
+
+    // Reuses the existing .proposal_commit/.proposal_cancel classes (and
+    // their dialog-scoped styling, see commands.css) purely for their
+    // look -- this dialog doesn't commit/cancel a queued proposal, it
+    // replays an already-committed one, but the button shapes/colors are
+    // exactly what's wanted here too.
+    var actions = document.createElement('div');
+    actions.className = 'Media_presentation_commands_proposal_actions Media_presentation_commands_preview_actions';
+    actions.innerHTML =
+        '<button class="Media_presentation_commands_proposal_commit">Show on screen</button>' +
+        '<button class="Media_presentation_commands_proposal_cancel">Close</button>';
+    content.appendChild(actions);
+
+    var dialogEl = Q.Dialogs.push({
+        title: (instr.visualizationType || 'Preview').replace(/_/g, ' '),
+        className: 'Media_presentation_commands_preview_dialog_overlay',
+        content: content,
+        apply: true
+    });
+
+    actions.querySelector('.Media_presentation_commands_proposal_commit').addEventListener('click', function () {
+        _replayCardOnScreen(instr, publisherId, streamName);
+        Q.Dialogs.close(dialogEl);
+    });
+    actions.querySelector('.Media_presentation_commands_proposal_cancel').addEventListener('click', function () {
+        Q.Dialogs.close(dialogEl);
+    });
+}
+
+// Emits AI/card/replay -- the server posts a fresh Media/presentation/card/show
+// message to publisherId/streamName (passed explicitly here, read off the
+// preview element's own data-publisher-id/data-stream-name, rather than
+// left for the server to infer from the sender's AI transcription session --
+// that session only gets rebound to a new socket id on reconnect while the
+// mic is actively on, per commands.js's _handleSocketReconnect, so by the
+// time a host is browsing old chat history and clicking this, it can easily
+// be stale, silently making the server's session lookup fail and the
+// replay do nothing). presentation.js's stream.onMessage('Media/presentation/card/show')
+// listener is what actually renders this on the live canvas.
+function _replayCardOnScreen(instr, publisherId, streamName) {
+    var qs = Q.Socket.get('/Q', '');
+    if (qs && qs.socket) {
+        qs.socket.emit('AI/card/replay', {
+            visualizationType: instr.visualizationType,
+            visualizationData: instr.visualizationData,
+            streamType:        instr.streamType,
+            publisherId:       publisherId,
+            streamName:        streamName
+        });
+    }
+}
+
+// Event delegation for preview clicks — wired once per page load
 (function () {
     if (typeof document === 'undefined') return;
     document.addEventListener('click', function (e) {
-        var btn = e.target.closest('.Media_card_chat_replay, .Media_card_chat_preview');
-        if (!btn) return;
-        var preview = btn.closest('.Media_card_chat_preview') || btn;
-        var instrStr   = preview.getAttribute('data-instructions')  || '{}';
-        var streamType = preview.getAttribute('data-stream-type')    || '';
-        var vizType    = preview.getAttribute('data-viz-type')       || '';
+        var el = e.target.closest('.Media_card_chat_replay, .Media_card_chat_preview');
+        if (!el) return;
+        var preview = el.closest('.Media_card_chat_preview') || el;
+        var instrStr = preview.getAttribute('data-instructions') || '{}';
         var instr = {};
         try { instr = JSON.parse(instrStr); } catch (ex) {}
         if (!instr.visualizationData) return;
-        // Emit AI/proposal/show — control.js relays it to the presentation stream
-        // which activates _showInlineCard on the canvas.
-        var qs = Q.Socket.get('/Q', '');
-        if (qs && qs.socket) {
-            qs.socket.emit('AI/card/replay', {
-                visualizationType: vizType || instr.visualizationType,
-                visualizationData: instr.visualizationData,
-                streamType:        streamType || instr.streamType
-            });
-        }
+        _openCardChatPreviewDialog(
+            instr,
+            preview.getAttribute('data-publisher-id') || '',
+            preview.getAttribute('data-stream-name') || ''
+        );
     }, false);
 })();

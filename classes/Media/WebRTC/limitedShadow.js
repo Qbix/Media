@@ -39,7 +39,10 @@ class LimitedShadow {
                     member.access=access;this.members.set(p.id,access);
                     if(!this.topology.permitted(p.id,'video'))member.previewConsent=false;
                 }
-                if(atomic.suspended||!room.limits.active||room.limits.audio!==this.topology.audioLimit||room.limits.video!==this.topology.videoLimit)return this.invalidate('allocator budgets changed; restart room');
+                if(atomic.suspended||!room.limits.active||room.limits.audio!==atomic.limits.audio||room.limits.video!==atomic.limits.video)return this.invalidate('allocator budgets changed; restart room');
+                // Slot counts changed during the call (AtomicAllocator.setLimits): follow the allocator.
+                if(atomic.limits.audio!==this.topology.audioLimit||atomic.limits.video!==this.topology.videoLimit||atomic.screens.limit!==this.topology.screenLimit){
+                    this.topology.setLimits({audio:atomic.limits.audio,video:atomic.limits.video,screen:atomic.screens.limit});this.last=null;}
                 const state=atomic.state(), member=sid=>this.members.has(sid);
                 const grants=state.grants.filter(g=>member(g.sid)), reservations=state.reservations.filter(r=>member(r.incoming)&&member(r.outgoing));
                 const key=JSON.stringify([grants,reservations,[...this.members]]);if(key===this.last)return;

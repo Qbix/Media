@@ -432,10 +432,12 @@
                     constraints.height = { exact: camera.height };
                 }
 
-                return navigator.mediaDevices.getUserMedia({
+                return Q.Media.WebRTCHelper.getMediaStreamPreferHD({
                     'audio': false,
                     'video': Object.keys(constraints).length ? constraints : true
-                })
+                }).then(function (streams) {
+                    return streams[0];
+                });
             },
             clearCameraList: function () {
                 var tool = this;

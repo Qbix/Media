@@ -38,15 +38,114 @@
 .Media_column_channel h2.Q_title_slot {
     display: block;
 }
-/* Follow + Share sit side by side, directly under the title. The
-   Follow button's own styling (.Media_channel_follow*) is shared with
-   Media/clip.js's playerOnly layout and lives, unscoped, in the
-   plugin's own Media.css instead of here. */
-.Media_channel_tool .Media_channel_actions {
+/* Three-zone header: nav (Videos/Photos) left, identity (avatar/title/
+   follower count) center, actions (Follow/Share) right. DOM order is
+   deliberately middle-actions-nav, NOT nav-middle-actions -- the `order`
+   values below do the visual rearranging on wide screens, while the
+   narrow/mobile query simply resets `order` to 0 so the three zones stack
+   in that original DOM order instead: identity on top (unchanged
+   position), then the actions row, then the nav row underneath, exactly
+   as requested rather than trying to keep anything beside the avatar on
+   a screen too narrow for that. */
+.Media_channel_tool .Media_channel_header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 10px;
+    container-name: ChannelHeader;
+    container-type: inline-size;
+}
+.Media_channel_tool .Media_channel_middle {
+    order: 2;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.Media_channel_tool .Media_channel_nav {
+    order: 1;
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 10px;
+    flex: 0 0 auto;
+}
+/* Follow + Share. The Follow button's own styling (.Media_channel_follow*)
+   is shared with Media/clip.js's playerOnly layout and lives, unscoped, in
+   the plugin's own Media.css instead of here. */
+.Media_channel_tool .Media_channel_actions {
+    order: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+/* Same pill shape as the Follow/Share buttons, for the Videos/Photos tab
+   links -- .Q_selected marks whichever matches the current tab (see
+   channel.js's isVideosTab/isPhotosTab template fields). */
+.Media_channel_tool .Media_channel_tab {
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 18px;
+    border-radius: 20px;
+    font-weight: bold;
+    cursor: pointer;
+    text-decoration: none;
+    /* Neutral gray, not black/white-tinted -- unlike the Share button
+       above (a solid black/white pill either way), an unselected tab
+       needs to read against EITHER a light or a genuinely dark page
+       background (e.g. Fans, which runs unconditionally dark regardless
+       of this file's own @media (prefers-color-scheme) split -- see
+       Fans.css's own equivalent overrides elsewhere in this codebase for
+       why that distinction matters). */
+    background-color: rgba(127, 127, 127, .2);
+    color: inherit;
+}
+.Media_channel_tool .Media_channel_tab.Q_selected {
+    background-color: #000;
+    color: #fff;
+}
+/* Always icon-only (no label span in the template any more -- the tab's
+   own "title" attribute covers accessibility/tooltip instead). Unlike
+   the tabs, the Share button still carries a text label alongside its
+   icon, so its own icon/text toggling below (still responsive to
+   available width) is untouched. */
+.Media_channel_tool .Media_channel_tab_icon {
+    display: inline-flex;
+    flex: none;
+}
+/* Icon-only Share, desktop only: a 300px fixed column (the common case)
+   always has room for "Share" as text, but a stretched first column
+   sharing space with two or more other open columns
+   (.Q_columns_tool[data-column-count="3"] and up) gets squeezed well
+   below that -- and separately, any column can end up narrower than that
+   for other reasons (a resized browser window, a differently configured
+   app), which the ChannelHeader container query below catches on its own
+   regardless of column count. Scoped to .Q_notMobile because on mobile
+   each column is already a full-width, single-column view (see
+   columns.css's own .Q_mobile .Q_columns_column rule) with plenty of
+   room for the text. */
+.Q_notMobile .Q_columns_tool[data-column-count="3"] .Media_channel_tool .Media_channel_share_text,
+.Q_notMobile .Q_columns_tool.Q_columns_over3 .Media_channel_tool .Media_channel_share_text {
+    display: none;
+}
+@container ChannelHeader (max-width: 360px) {
+    .Q_notMobile .Media_channel_tool .Media_channel_share_text {
+        display: none;
+    }
+}
+@media (max-width: 640px) {
+    .Media_channel_tool .Media_channel_header {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .Media_channel_tool .Media_channel_middle,
+    .Media_channel_tool .Media_channel_nav,
+    .Media_channel_tool .Media_channel_actions {
+        order: 0;
+    }
+    .Media_channel_tool .Media_channel_nav,
+    .Media_channel_tool .Media_channel_actions {
+        justify-content: center;
+    }
 }
 /* Same pill shape as the Follow button's own "none" state (the Share
    button has no state of its own to vary), matching the look of
@@ -85,5 +184,9 @@
     }
     .Media_channel_tool .Media_channel_followersCount {
         color: #aaa;
+    }
+    .Media_channel_tool .Media_channel_tab.Q_selected {
+        background-color: #fff;
+        color: #000;
     }
 }

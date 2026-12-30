@@ -91,7 +91,6 @@
 
         tool.videoinputListEl = null;
         tool.cameraListButtons = [];
-        tool.turnOnCameraBtn = null;
         tool.startScreenSharingBtn = null;
         tool.startAnotherScreenSharingBtn = null;
         tool.startMobileScreenSharingBtn = null;
@@ -288,55 +287,6 @@
                 var videoinputList = document.createElement('DIV');
                 videoinputList.className = 'webrtc-video-choose-device';
 
-                tool.turnOnCameraBtn = new ButtonInstance({
-                    className: 'webrtc-video-settings_popup_camera_item',
-                    label: Q.getObject("webrtc.settingsPopup.webCamera", tool.text),
-                    type: 'camera',
-                    icon: _controlsToolIcons.screen,
-                    deviceId: 'auto',
-                    handler: function (e) {
-                        var turnCameraOn = function () {
-                            tool.toggleRadioButton(tool.turnOnCameraBtn);
-
-                            tool.webrtcSignalingLib.localMediaControls.requestCamera(function () {
-                                var currentCamera = tool.webrtcSignalingLib.localMediaControls.frontCameraDevice();
-                                if (currentCamera != null) {
-                                    var btnToSwitchOn = tool.cameraListButtons.filter(function (cameraBtn) {
-                                        return cameraBtn.deviceId == currentCamera.deviceId;
-                                    })[0];
-
-                                    if (btnToSwitchOn != null) {
-                                        toggleCameraButtons(btnToSwitchOn);
-                                    } else {
-                                        toggleCameraButtons(tool.turnOffCameraBtn);
-                                    }
-
-                                    tool.loadCamerasList();
-                                }
-                                tool.state.controlsTool.updateControlBar();
-                            }, function () {
-                                var participant = tool.webrtcSignalingLib.localParticipant();
-                                var enabledVideoTracks = participant.tracks.filter(function (t) {
-                                    return t.screensharing;
-                                })[0];
-                                if (enabledVideoTracks != null)
-                                    tool.toggleRadioButton(tool.startScreenSharingBtn);
-                                else tool.toggleRadioButton(tool.turnOffCameraBtn);
-
-                                tool.state.controlsTool.updateControlBar();
-                            });
-                        }
-
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
-                            tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
-                                turnCameraOn();
-                            });
-                        } else {
-                            turnCameraOn();
-                        }
-                    }
-                });
-
                 tool.startScreenSharingBtn = new ButtonInstance({
                     className: 'webrtc-video-settings_popup_screen_item',
                     label: Q.getObject("webrtc.settingsPopup.screenSharing", tool.text),
@@ -369,7 +319,7 @@
                             });
                         }
 
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
+                        if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
                             tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
                                 turnScreensharingOn();
                             });
@@ -457,7 +407,7 @@
 
                         }
 
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
+                        if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
                             tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
                                 turnScreensharingOn();
                             })
@@ -497,7 +447,7 @@
 
                         }
 
-                        if (tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
+                        if (!tool.webrtcSignalingLib.screenSharing.usesIndependentSlots?.() && tool.webrtcSignalingLib.limits && (tool.webrtcSignalingLib.limits.video || tool.webrtcSignalingLib.limits.audio)) {
                             tool.webrtcSignalingLib.localMediaControls.canITurnCameraOn().then(function (result) {
                                 turnScreensharingOn();
                             });
@@ -571,10 +521,9 @@
                     tool.toggleRadioButton(tool.turnOffCameraBtn);
                 }
 
-                videoinputList.appendChild(tool.turnOnCameraBtn.button);
                 if (!Q.info.useTouchEvents) videoinputList.appendChild(tool.startScreenSharingBtn.button);
                 if (!Q.info.useTouchEvents && urlToOpen) videoinputList.appendChild(tool.startScreenNewWindowBtn.button);
-                if (!Q.info.useTouchEvents) videoinputList.appendChild(tool.startAnotherScreenSharingBtn.button);
+                //if (!Q.info.useTouchEvents) videoinputList.appendChild(tool.startAnotherScreenSharingBtn.button);
                 if (tool.webrtcUserInterface.getOptions().showScreenSharingInSeparateScreen && !Q.info.useTouchEvents) videoinputList.appendChild(tool.stopScreenSharingBtn.button);
                 if ((Q.info.useTouchEvents) && typeof cordova != 'undefined') videoinputList.appendChild(tool.startMobileScreenSharingBtn.button);
                 videoinputList.appendChild(tool.turnOffCameraBtn.button);
@@ -587,20 +536,22 @@
             loadCamerasList: function () {
                 var tool = this;
                 if (tool.webrtcUserInterface.getOptions().audioOnlyMode) return;
-                //location.reload();
 
                 tool.clearCameraList();
-
-                tool.webrtcSignalingLib.localMediaControls.videoInputDevices().forEach(function (mediaDevice, index) {
+                let videoInputDevices = tool.webrtcSignalingLib.localMediaControls.videoInputDevices();
+                videoInputDevices.forEach(function (mediaDevice, index) {
                     let label = mediaDevice.label;
-                    if (Q.Users.loggedInUserId() == 'tccezzcp' || Q.Users.loggedInUserId() == 'xbmyvjne') {
-                        if (mediaDevice.label == 'NDI Webcam Video 1' || mediaDevice.label == 'NDI Webcam Video 2') {
-                            label = 'Front camera';
+                    
+                    if (!label) {
+                        if (videoInputDevices.length == 1) {
+                            label = Q.getObject("webrtc.settingsPopup.webCamera", tool.text);
+                        } else {
+                            label = `Camera ${index + 1}`;
                         }
                     }
                     let cameraItem = new ButtonInstance({
                         className: 'webrtc-video-settings_popup_camera_item',
-                        label: label || `Camera ${index}`,
+                        label: label,
                         type: 'camera',
                         deviceId: mediaDevice.deviceId,
                         icon:_controlsToolIcons.cameraTransparent,
@@ -658,7 +609,6 @@
                 });
 
                 //if(turnOnCameraItem.parentNode != null) turnOnCameraItem.parentNode.removeChild(turnOnCameraItem);
-                tool.turnOnCameraBtn.remove();
 
                 tool.updateUIAccordingAccess();
 
