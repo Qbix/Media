@@ -929,8 +929,9 @@
             best = _rendered(container);
             bestEl = container;
         }
-        if (!best && !screen) {
-            // A page that plays the track in its own element (e.g. a livestream viewer). Such elements are
+        if (!best) {
+            // The track is played in another element: a page with its own player (e.g. a livestream viewer),
+            // or the Limited-mode speaker stage, which hides the conference's tiles. Such elements are
             // often sized by the video itself (max-width: 100%), which would shrink with every smaller
             // stream, so measure the space the element's container offers instead.
             var videos = document.getElementsByTagName('video');

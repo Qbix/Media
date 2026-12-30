@@ -17,6 +17,12 @@ class LimitedScreens {
     stop(p,id,gen){const g=this.grants.get(p),q=this.queue.get(p);if(g?.id===id&&(gen==null||g.generation===gen)){this.revoke(p,'stopped');this.update();return true;}if(q?.id===id){this.queue.delete(p);this.status(p,q,'stopped');this.update();return true;}return false;}
     revoke(p,state){const g=this.grants.get(p);if(!g)return;this.grants.delete(p);this.status(p,g,state,{generation:g.generation});}
     leave(p){this.queue.delete(p);this.grants.delete(p);this.update();}
+    // The host changed the number of screen slots during the call. With fewer
+    // slots, the newest screen shares over the new count are stopped now.
+    setLimit(limit){if(this.closed||!Number.isSafeInteger(limit)||limit<0)return false;this.limit=limit;
+        const newest=[...this.grants].sort((a,b)=>b[1].created-a[1].created);
+        for(const [p] of newest.slice(0,Math.max(0,this.grants.size-limit)))this.revoke(p,'revoked');
+        this.update();return true;}
     update({notify=true}={}){if(this.closed)return;this.cancel(this.timer);this.timer=null;
         for(const [p,q] of this.queue)if(!this.room.limits.active||!this.allowed(p)){this.queue.delete(p);this.status(p,q,'denied');}
         for(const p of this.grants.keys())if(!this.room.limits.active||!this.allowed(p))this.revoke(p,'revoked');

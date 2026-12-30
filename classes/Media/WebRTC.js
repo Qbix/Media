@@ -342,18 +342,36 @@ WebRTC.listen = function () {
                 for (let i in WebRTC.roomsWithLimits) {
                     let room = WebRTC.roomsWithLimits[i];
                     if(room.id == roomId) {
-                        // A room in limited mode keeps its slot counts until it restarts: its allocator
-                        // suspends every grant when they change. Time settings apply immediately.
-                        let inLimitedMode = !!require('./WebRTC/limitedAtomic').get(room);
-                        room.limits = liveLimits = {
+                        let atomic = require('./WebRTC/limitedAtomic').get(room);
+                        let newLimits = {
                             active: true,
-                            audio: inLimitedMode ? room.limits.audio : limits.audio,
-                            video: inLimitedMode ? room.limits.video : limits.video,
-                            screen: inLimitedMode ? room.limits.screen : limits.screen,
+                            audio: limits.audio,
+                            video: limits.video,
+                            screen: limits.screen,
                             minimalTimeOfUsingSlot: limits.minimalTimeOfUsingSlot,
                             timeBeforeForceUserToDisconnect: limits.timeBeforeForceUserToDisconnect,
                             timeLimits: true //always on, see timeLimitsOn() in WebRTC/limitsManager.js
                         };
+                        if (atomic) {
+                            // Limited mode: the allocator takes the new slot counts at once (people waiting
+                            // get the new slots; with fewer slots the newest holders are turned off).
+                            // Empty screen slots mean "same as video slots", as when the room starts.
+                            let oldLimits = room.limits;
+                            newLimits.audio = Number(newLimits.audio);
+                            newLimits.video = Number(newLimits.video);
+                            if (newLimits.screen != null) newLimits.screen = Number(newLimits.screen);
+                            room.limits = newLimits;
+                            let screen = newLimits.screen != null ? newLimits.screen : newLimits.video;
+                            if (!atomic.setLimits({audio: newLimits.audio, video: newLimits.video, screen: screen})) {
+                                // invalid counts: keep the old ones (time settings still apply)
+                                room.limits = newLimits = Object.assign({}, newLimits, {
+                                    audio: oldLimits.audio, video: oldLimits.video, screen: oldLimits.screen
+                                });
+                            }
+                        } else {
+                            room.limits = newLimits;
+                        }
+                        liveLimits = newLimits;
                         break;
                     }
                 }

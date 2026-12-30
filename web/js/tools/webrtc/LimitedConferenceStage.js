@@ -5,7 +5,9 @@
 })(typeof window!=='undefined'?window:globalThis,function(StageView,Snapshots){
     'use strict';
     class LimitedConferenceStage {
-        constructor({app,container,capture,mediaStream}){
+        constructor({app,container,capture,mediaStream,onLayoutChange}){
+            // the user's choice between the speaker stage and the standard layout; see showStage
+            this.standardLayout=false;this.onLayoutChange=onLayoutChange||(()=>{});
             this.app=app;this.container=container;this.doc=container.ownerDocument;
             this.capture=capture||((constraints)=>navigator.mediaDevices.getUserMedia(constraints));
             this.mediaStream=mediaStream||((track)=>new MediaStream([track]));
@@ -20,7 +22,7 @@
             this.host=make('section','Media_limited_conference');this.host.setAttribute('aria-label','Speaker stage');
             this.toolbar=make('div','Media_limited_toolbar');this.panel=make('div','Media_limited_panel');
             this.toggle=make('button',null,'Use standard layout');this.toggle.type='button';this.toggle.setAttribute('aria-expanded','true');
-            this.toggle.onclick=()=>{const hidden=!this.panel.hidden;this.panel.hidden=hidden;this.host.classList.toggle('Media_limited_collapsed',hidden);this.toggle.textContent=hidden?'Show speaker stage':'Use standard layout';this.toggle.setAttribute('aria-expanded',String(!hidden));};
+            this.toggle.onclick=()=>{this.standardLayout=!this.panel.hidden;this.showStage(!this.standardLayout);};
             const check=(text)=>{const label=make('label');const input=make('input');input.type='checkbox';label.append(input,this.doc.createTextNode(text));input.onchange=()=>this.sendConsent();this.toolbar.append(label);return {label,input};};
             this.toolbar.append(this.toggle);this.screenButton=make('button',null,'Share screen');this.screenButton.type='button';this.screenButton.hidden=true;this.screenButton.onclick=()=>{const sharing=this.app.screenSharing;if(!sharing)return;if(sharing.isActive())sharing.stopShareScreen();else sharing.startShareScreen({video:true,audio:false},()=>{},()=>this.updateScreenButton('idle'));};this.toolbar.append(this.screenButton);this.screenCountdown=make('span','Media_limited_screen_countdown');this.screenCountdown.setAttribute('aria-live','off');this.screenCountdown.hidden=true;this.toolbar.append(this.screenCountdown);this.freeze=check('Allow frozen frames of my camera');this.preview=check('Allow silent camera preview when my turn approaches');this.preview.label.hidden=true;
             this.audience=make('span','Media_limited_audience');this.notice=make('span','Media_limited_notice');this.notice.setAttribute('role','status');this.toolbar.append(this.audience,this.notice);
@@ -29,6 +31,20 @@
                 this.audience.textContent=v.audience.length+' listening';
                 for(const [sid,n] of this.nodes)if(!wanted.has(sid)){this.disposeNode(n);this.nodes.delete(sid);}
             }});
+            this.showStage(!this.standardLayout);
+        }
+        // One layout at a time. While the speaker stage is shown, the conference's regular tiles in the
+        // same container are hidden (CSS: .Media_limited_stageActive); "Use standard layout" collapses
+        // the stage to its toolbar and shows the regular tiles again. Remote audio doesn't play from the
+        // tiles (its elements are in document.body), so hiding them never mutes anyone.
+        showStage(show){
+            if(this.host){this.panel.hidden=!show;this.host.classList.toggle('Media_limited_collapsed',!show);
+                this.toggle.textContent=show?'Use standard layout':'Show speaker stage';this.toggle.setAttribute('aria-expanded',String(show));}
+            const active=!!this.host&&show;
+            if(this.container.classList.contains('Media_limited_stageActive')===active)return;
+            this.container.classList.toggle('Media_limited_stageActive',active);
+            //the regular tiles were laid out while hidden: let the conference lay them out again
+            if(!active&&!this.closed){try{this.onLayoutChange();}catch(e){console.error('Media limited:',e);}}
         }
         sendConsent(){
             if(this.closed||!this.snapshot)return;
@@ -63,7 +79,7 @@
             const render=()=>{const sec=Math.max(0,Math.ceil((duration-(performance.now()-start))/1000));this.screenCountdown.textContent=sec?(details.estimated?'Estimated screen turn: ':'Screen turn: ')+sec+'s':'Waiting for handoff';};
             this.screenCountdown.hidden=false;render();this.screenCountdownTimer=setInterval(render,250);
         }
-        resetStage(){this.cancelCapture();clearInterval(this.screenCountdownTimer);this.screenCountdownTimer=null;this.previewAttempt=null;this.view?.close();for(const n of this.nodes.values())this.disposeNode(n);this.nodes.clear();this.host?.remove();this.host=null;this.snapshot=null;}
+        resetStage(){this.cancelCapture();clearInterval(this.screenCountdownTimer);this.screenCountdownTimer=null;this.previewAttempt=null;this.view?.close();for(const n of this.nodes.values())this.disposeNode(n);this.nodes.clear();this.host?.remove();this.host=null;this.snapshot=null;this.showStage(false);}
 
         updatePreview(){
             const t=this.app.limitedTransport(),self=t?.self();

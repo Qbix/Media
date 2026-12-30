@@ -7342,7 +7342,14 @@
                 bindConferenceEvents(webrtcSignalingLib);
                 if (useLimitedMode && Q.Media.WebRTC.LimitedConferenceStage) {
                     if (_limitedConferenceStage) _limitedConferenceStage.close();
-                    _limitedConferenceStage = new Q.Media.WebRTC.LimitedConferenceStage({app:webrtcSignalingLib,container:_roomsMedia});
+                    _limitedConferenceStage = new Q.Media.WebRTC.LimitedConferenceStage({
+                        app: webrtcSignalingLib,
+                        container: _roomsMedia,
+                        //the regular tiles were hidden behind the speaker stage and are shown again
+                        onLayoutChange: function () {
+                            screensRendering.updateLayout();
+                        }
+                    });
                 }
                 log('initWithNodeServer: initConference: start init');
 

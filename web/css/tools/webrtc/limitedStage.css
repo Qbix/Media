@@ -30,3 +30,7 @@
 
 .Media_limited_screen_countdown { font-variant-numeric:tabular-nums; }
 .Media_limited_screen_countdown[hidden] { display:none; }
+
+/* One layout at a time: while the speaker stage is shown, the conference's regular tiles
+   (other children of the same container) are hidden. See LimitedConferenceStage.showStage */
+.Media_limited_stageActive > :not(.Media_limited_conference) { display:none !important; }
