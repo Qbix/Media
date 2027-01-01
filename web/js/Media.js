@@ -20,6 +20,35 @@
 		'Media/', ["Media/content"]
 	);
 	Q.Tool.define({
+		"Media/jukebox": {
+			js: "{{Media}}/js/tools/jukebox.js",
+			css: "{{Media}}/css/tools/jukebox.css"
+		},
+		"Media/jukebox/player": {
+			js: "{{Media}}/js/tools/jukebox/player.js",
+			css: "{{Media}}/css/tools/jukebox.css"
+		},
+		"Media/jukebox/queue": {
+			js: "{{Media}}/js/tools/jukebox/queue.js",
+			css: "{{Media}}/css/tools/jukebox.css"
+		},
+		"Media/jukebox/add": {
+			js: "{{Media}}/js/tools/jukebox/add.js",
+			css: "{{Media}}/css/tools/jukebox.css"
+		},
+		"Media/jukebox/event": {
+			js: "{{Media}}/js/tools/jukebox/event.js",
+			css: "{{Media}}/css/tools/jukebox.css",
+			text: ["Media/content"]
+		},
+		"Media/jukebox/start": {
+			js: "{{Media}}/js/tools/jukebox/start.js",
+			css: "{{Media}}/css/tools/jukebox.css"
+		},
+		"Media/presentation/jukebox": {
+			js: "{{Media}}/js/tools/presentation/jukebox.js",
+			css: "{{Media}}/css/tools/jukebox.css"
+		},
 		"Media/presentation": {
 			js: "{{Media}}/js/tools/presentation.js",
 			css: "{{Media}}/css/tools/presentation.css"

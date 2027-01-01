@@ -61,6 +61,7 @@
             "Media/youtube/webhook": {"module": "Media", "action": "yt"},
 			"livestream/:publisherId/:livestreamId": { "module": "Media", "action": "livestream" },
 			"livestream/:publisherId/:livestreamId[]": {"module": "Media", "action": "livestream"},
+			"jukebox/:publisherId/:jukeboxId": {"module": "Media", "action": "jukebox"},
 		    "meeting": { "module": "Media", "action": "meeting" },
 		    "clipEditor": { "module": "Media", "action": "clipEditor" },
             "Media/clipEditor/webhook": {"module": "Media", "action": "clipEditor"},
@@ -102,6 +103,9 @@
 	},
 	"Users": {
 		"quotas": {
+			"Media/jukebox/create": { "3600": { "": 10, "Users/admins": 1000 } },
+			"Media/jukebox/vote": { "60": { "": 1 } },
+			"Media/jukebox/search": { "3600": { "": 5 } },
 			"Media/webrtc": {
 				"86400": {
 					"": 10,
@@ -220,6 +224,31 @@
 						"description": ["Streams/content", ["description", "Media/call"]],
 						"subject": ["Streams/content", ["notifications", "Media/call"]]
 					}
+				}
+			},
+			"Media/jukebox": {
+				"create": false,
+				"edit": false,
+				"defaults": {
+					"title": "Jukebox",
+					"icon": "{{Media}}/img/icons/Media/presentation",
+					"readLevel": 40,
+					"writeLevel": 10,
+					"adminLevel": 10
+				},
+				"messages": {
+					"Media/jukebox/changed": {}
+				}
+			},
+			"Media/jukebox/request": {
+				"create": false,
+				"edit": false,
+				"defaults": {
+					"title": "Song request",
+					"icon": "{{Media}}/img/icons/Media/presentation",
+					"readLevel": 40,
+					"writeLevel": 10,
+					"adminLevel": 10
 				}
 			},
 			"Media/presentation": {
@@ -512,6 +541,24 @@
 		}
 	},
 	"Media": {
+		"jukebox": {
+			"youtube": {
+				"apiUrl": "https://youtube.googleapis.com/youtube/v3",
+				"oembedUrl": "https://www.youtube.com/oembed"
+			},
+			"defaults": {
+				"crossfadeSeconds": 8,
+				"lockSeconds": 20,
+				"maxPending": 2, "maxPendingCheckedIn": 5, "addsPerHourCheckedIn": 30,
+				"addsPerHour": 6,
+				"repeatHours": 2,
+				"maxSeconds": 600,
+				"minSeconds": 60,
+				"safeSearch": "moderate",
+				"includeNonMusic": false,
+				"fadeThrough": false
+			}
+		},
 		"clip": {
 			"openFirstClip": { /* if no clipId defined expand first clip and open */
 				"desktop": true,

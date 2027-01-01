@@ -91,6 +91,7 @@
             displayTools: {
                 'Streams/image': 'Media/presentation/image',
                 'Streams/video': 'Media/presentation/video',
+                'Media/jukebox': 'Media/presentation/jukebox',
                 'Streams/audio': 'Media/presentation/audio',
                 'Streams/pdf': 'Media/presentation/pdf',
                 'Streams/webpage': 'Media/presentation/webpage',
@@ -238,7 +239,8 @@
                     'q_audio': 'Media_presentation_audio',
                     'q_pdf': 'Media_presentation_pdf',
                     'streams_webpage': 'Media_presentation_webpage',
-                    'streams_question': 'Media_presentation_question'
+                    'streams_question': 'Media_presentation_question',
+                    'media_jukebox': 'Media_presentation_jukebox'
                 };
 
                 toolName = displayTools[toolName];

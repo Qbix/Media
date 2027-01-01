@@ -1,4 +1,54 @@
 {
+    "jukebox": {
+        "StartParty": "Start a party",
+        "PartyName": "Name of the party",
+        "YourParties": "Your parties",
+        "Tagline": "One screen plays the music. Everyone picks it from their phone.",
+        "NowPlaying": "Now playing",
+        "UpNext": "Up next",
+        "LockedIn": "Locked in",
+        "Queue": "In the queue",
+        "Nothing": "Nothing playing yet",
+        "EmptyQueue": "The queue is empty. Add the first song.",
+        "AddSong": "Add a song",
+        "SearchOrPaste": "Search, or paste a YouTube link",
+        "Search": "Search",
+        "Add": "Add",
+        "Added": "Added to the queue",
+        "AddedBy": "added by {{name}}",
+        "Earlier": "Play earlier",
+        "Later": "Play later",
+        "Remove": "Remove",
+        "You": "you",
+        "StartPlayer": "Start the music",
+        "TakeOver": "Another screen is playing. Play here instead",
+        "WaitingForSongs": "Waiting for the first song",
+        "Skip": "Skip",
+        "Pause": "Pause",
+        "Resume": "Resume",
+        "Settings": "Settings",
+        "ShowScreen": "Use this as the big screen",
+        "ShowRemote": "Use this as a remote",
+        "Crossfade": "Crossfade (seconds)",
+        "LockBefore": "Lock the next song this long before the end (seconds)",
+        "MaxPending": "Songs each attendee can have waiting",
+        "AddsPerHour": "Songs each guest can add per hour",
+        "MaxMinutes": "Longest song (seconds)",
+        "IncludeNonMusic": "Allow videos outside the Music category",
+        "Strict": "Strict SafeSearch",
+        "FadeThrough": "Fade out, then fade in (only one video plays at a time)",
+        "Starter": "Songs to play when nobody has asked for any (one YouTube link per line)",
+        "Save": "Save",
+        "When": "When it starts",
+        "LogIn": "Log in",
+        "Rsvp": "RSVP on the event page to add songs",
+        "NotCheckedIn": "{{pending}} of {{max}} songs waiting. Check in at the event to add more.",
+        "CheckedIn": "Checked in: {{pending}} of {{max}} songs waiting.",
+        "MaxPendingCheckedIn": "Songs waiting after checking in",
+        "SetUp": "Add a jukebox to this event",
+        "OpenJukebox": "Open the jukebox ({{waiting}} waiting)",
+        "PickSongs": "Pick songs ({{waiting}} waiting)"
+    },
     "Shows": "Shows",
     "Clips": "Clips",
     "Channels": "Channels",
@@ -61,16 +111,16 @@
     "RealTimeCall": "Real Time Call",
     "JoinWebRTC": "Teleconference",
     "types": {
-        "Media\/WebRTC": {
+        "Media/WebRTC": {
             "displayType": "Teleconference",
-            "description": "an online video\/audio conference"
+            "description": "an online video/audio conference"
         },
-        "Media\/calls": {
+        "Media/calls": {
             "displayType": "Calls",
-            "description": "category for Media\/WebRTC",
+            "description": "category for Media/WebRTC",
             "MaxRelationsExceeded": "Max calls exceeded"
         },
-        "Media\/clip": {
+        "Media/clip": {
             "displayType": "Clip",
             "description": "media clip"
         }
@@ -124,7 +174,7 @@
     "notifications": {
         "JoinedWebRTC": "joined your call",
         "SubjectJoinedYourCall": "{{subject}} joined your call",
-        "Streams\/relatedTo\/Media\/call": "New Call Started in {{toTitle}}"
+        "Streams/relatedTo/Media/call": "New Call Started in {{toTitle}}"
     },
     "webrtc": {
         "notAllowedToJoinCall": "You don't have permission to join this stream.",
@@ -136,7 +186,7 @@
             "cameraAndMicrophoneBtn": "Enable Camera and Microphone"
         },
         "preparing": {
-            "dialogTitle": "Turn camera or mic on\/off before you join",
+            "dialogTitle": "Turn camera or mic on/off before you join",
             "micIsOff": "Mic is off",
             "micIsOn": "Mic is on",
             "cameraIsOff": "Camera is off",
@@ -219,7 +269,7 @@
             "startShareNewWindow": "Start Screen Sharing",
             "shareAnotherScreen": "Share another screen",
             "turnOffCameras": "Turn off camera",
-            "turnOffVideo": "Turn off camera\/screen sharing",
+            "turnOffVideo": "Turn off camera/screen sharing",
             "turnOffAudioInput": "Mute microphone",
             "turnOffScreenSharing": "Turn off screen sharing",
             "cameraIsTurnedOff": "Camera is turned off",
