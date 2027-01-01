@@ -6624,7 +6624,10 @@
 
             function onPersonalPermissionUpdated(insturctions) {
                 // messages can still arrive after leaving the call
-                if (webrtcSignalingLib && insturctions.ofUserId == Q.Users.loggedInUserId()) {
+                if (!webrtcSignalingLib) {
+                    return;
+                }
+                if (insturctions.ofUserId == Q.Users.loggedInUserId()) {
                     let localParticipant = webrtcSignalingLib.localParticipant();
 
                     let prevMicPermission = localParticipant.hasPermission('mic');
@@ -7918,9 +7921,9 @@
                         var msg = Q.firstErrorMessage(err, response && response.errors);
 
                         log('err, response ', err, response )
-                        if (_options.inviteToken && response.slots.room.waitingRoomStream) {
+                        if (Q.getObject('slots.room.waitingRoomStream', response)) {
                             var waitingRoomStream = response.slots.room.waitingRoomStream;
-                            connectionState.updateStatus('Waiting for yout call to be accepted.');
+                            connectionState.updateStatus('Waiting for a host to let you in.');
                             if(_waitingRoomStream != null) {
                                 return;
                             }

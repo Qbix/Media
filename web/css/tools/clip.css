@@ -124,9 +124,27 @@ html body .Media_clip_tool[data-type="Media/clip"] button[name=addClip] {
 .Media_clip_tool.Media_clip_live .Media_clip_hosts_participants {
     height: 120px;
 }
-html.Media_clip #content .Media_clip_tool.Media_clip_live .Q_button.Media_clip_switch_visualization,
-html.Media_clip #content .Media_clip_tool.Media_clip_live .Q_button.Media_clip_join_main_room {
-    display: none;
+.Media_clip_tool.Media_clip_live.Media_clip_ishost .Media_clip_hosts_participants:not(:empty) {
+    display: flex;
+    gap: 12px;
+    padding: 8px;
+    overflow-x: auto;
+}
+.Media_clip_tool.Media_clip_live .Media_clip_hosts_participants > .Users_avatar_tool {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 96px;
+}
+.Media_clip_tool.Media_clip_live .Media_clip_hosts_participants > .Users_avatar_tool .Users_avatar_name {
+    display: block;
+    width: 100%;
+    margin: 2px 0 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
 }
 
 /*WebRTC audio layout*/

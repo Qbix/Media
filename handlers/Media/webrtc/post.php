@@ -416,29 +416,16 @@ function Media_webrtc_post($params = array())
         Media_WebRTC::createAccessForContactLabelsIfNotExist($publisherId, $streamName);
 
         $personalAccess = false;
-        $access = new Streams_Access();
-        $access->publisherId = $publisherId;
-        $access->streamName = $streamName;
-        $access->ofUserId = $userId;
-        if($access->retrieve()) {
-            $access->remove();
-        }
-
         if($actionToDo == 'add') {
-            $usersContact = new Users_Contact();
-            $usersContact->userId = $publisherId;
-            $usersContact->contactUserId = $userId;
-            $usersContact->label = "Users/hosts";
-            $exists = $usersContact->retrieve();
-            if (!$exists) {
-                $usersContact->save();
-            }
+            // a row for this person on this call, not a label on the publisher
+            Media_WebRTC::setUserAccess($publisherId, $streamName, $userId, array(
+                'readLevel' => Streams::$READ_LEVEL['max'],
+                'writeLevel' => Streams::$WRITE_LEVEL['max'],
+                'adminLevel' => Streams::$ADMIN_LEVEL['manage'],
+                'grantedByUserId' => $loggedInUserId
+            ));
         } else {
-            $usersContact = new Users_Contact();
-            $usersContact->userId = $publisherId;
-            $usersContact->contactUserId = $userId;
-            $usersContact->label = "Users/hosts";
-            $usersContact->remove();
+            Media_WebRTC::removeUserAccess($publisherId, $streamName, $userId);
         }
 
         //$webrtcStream->calculateAccess($userId, true);
@@ -448,8 +435,11 @@ function Media_webrtc_post($params = array())
         $webrtcStream = Streams_Stream::fetch($userId, $publisherId, $streamName);
 
         //if host role was removed, give that user a regular access to room
-        if($actionToDo == 'remove' && !$webrtcStream->testReadLevel("max") && $webrtcStream->getAttribute('accessType') == 'trusted') {
+        // (someone who is also a host by label gets ordinary access to this call)
+        if($actionToDo == 'remove' && ($webrtcStream->testAdminLevel('manage')
+        || (!$webrtcStream->testReadLevel("max") && $webrtcStream->getAttribute('accessType') == 'trusted'))) {
             Media_WebRTC::admitUserToRoom($publisherId, $streamName, null, $userId);
+            $webrtcStream = Streams_Stream::fetch($userId, $publisherId, $streamName);
         }
 
         $isCohost = $webrtcStream->testAdminLevel('manage');
@@ -722,61 +712,8 @@ function Media_webrtc_post($params = array())
                     }
                 }
             } else {
-                $waitingRoomStream = Media_WebRTC::getRoomStreamRelatedTo($webrtcStream->fields["publisherId"], $webrtcStream->fields["name"], $loggedInUserId, null, 'Media/webrtc/waitingRoom', true);
-    
-                //print_r($waitingRoomStream);die;
-                $newStream = false;
-                if(is_null($waitingRoomStream)) {
-                    $waitingRoomStream = Media_WebRTC::createWaitingRoomStream();
-                    $newStream = true;
-                }
-                
-                $waitingRoomStream->setAttribute('socketId', $socketId);
-                $waitingRoomStream->setAttribute('status', 'waiting');
-                $waitingRoomStream->join(['subscribed' => true]);
-                $waitingRoomStream->subscribe(['userId' => $webrtcStream->fields['publisherId']]);
-                if ($newStream) {
-                    $waitingRoomStream->relateTo((object)array(
-                        "publisherId" => $webrtcStream->fields["publisherId"],
-                        "name" => $webrtcStream->fields["name"]
-                    ), 'Media/webrtc/waitingRoom', $webrtcStream->fields["publisherId"], array(
-                        "inheritAccess" => false, //true doesn't work for some reason so I call the code below
-                        "weight" => time()
-                    ));
-                } 
-    
-                $addInheritFrom = [$webrtcStream->fields["publisherId"], $webrtcStream->fields["name"]];
-                $inheritFromString = json_encode([$addInheritFrom]);
-                if(isset($waitingRoomStream->inheritAccess) && is_array($waitingRoomStream->inheritAccess)) {
-                    $existingInherit = $waitingRoomStream->inheritAccess;
-                    array_push($existingInherit, $addInheritFrom);
-                    $inheritFromString = json_encode($existingInherit);
-                }
-                $waitingRoomStream->inheritAccess = $inheritFromString;
-    
-                $waitingRoomStream->changed();
-                $waitingRoomStream->save();
-                
-                $response['waitingRoomStream'] = $waitingRoomStream;
-    
-                $webrtcStream->post($webrtcStream->fields['publisherId'], array(
-                    'type' => 'Media/webrtc/waitingRooom',
-                ));
-    
-                //if user closes tab with waiting room, we should close waiting room stream
-                Q_Utils::sendToNode(array(
-                    "Q/method" => "Users/addEventListener",
-                    "socketId" => $socketId,
-                    "userId" => $loggedInUserId,
-                    "eventName" => 'disconnect',
-                    "handlerToExecute" => 'Media/webrtc',
-                    "data" => array(
-                        "cmd" => 'closeStream',
-                        "publisherId" => $waitingRoomStream->fields['publisherId'],
-                        "streamName" => $waitingRoomStream->fields['name']
-                    ),
-                ));
-    
+                $response['waitingRoomStream'] = Media_WebRTC::enterWaitingRoom($webrtcStream, $socketId);
+
                 return Q_Response::setSlot("room", $response);  
                 
             }      
@@ -791,7 +728,16 @@ function Media_webrtc_post($params = array())
             $webrtcStream = Media_WebRTC::getOrCreateRoomStream($publisherId, $roomId, $resumeClosed, ['writeLevel' => $writeLevel], $permissions);
         }
     
+        // removed from this call, or from the one it is a breakout room of
+        if (Media_WebRTC::isRemoved($webrtcStream->publisherId, $webrtcStream->name, $loggedInUserId)) {
+            throw new Exception('Access denied');
+        }
         if (!$webrtcStream->testReadLevel("max")) {
+            // sent to the waiting room: wait there until a host admits them
+            if (Media_WebRTC::isWaiting($webrtcStream->publisherId, $webrtcStream->name, $loggedInUserId)) {
+                $response['waitingRoomStream'] = Media_WebRTC::enterWaitingRoom($webrtcStream, $socketId);
+                return Q_Response::setSlot("room", $response);
+            }
             throw new Exception('Access denied');
         }
     

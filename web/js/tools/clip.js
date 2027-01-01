@@ -544,7 +544,10 @@
 
                 if (tool.isLive()) {
                     $hostsParticipants[0] && $hostsParticipants[0].forEachTool("Users/avatar", _setHostAvatar);
+                    tool.watchShowCall();
                     if (tool.isHost(userId)) {
+                        // hosts see who is in the call alongside the stream
+                        tool.element.classList.add("Media_clip_ishost");
                         //$switchVisualizationBtn.css('display', 'block');
                     } else {
                         /*$hostsParticipants.tool("Streams/participants", {
@@ -1450,6 +1453,78 @@
         setGuest: function (userId) {
 
         },
+        /**
+         * Keeps the panel of people in the show's call up to date
+         * @method watchShowCall
+         */
+        watchShowCall: function () {
+            var tool = this;
+            var call = tool.webrtcCall;
+            if (!call) {
+                return;
+            }
+            var refresh = Q.debounce(function () {
+                Q.Streams.get.force(call.publisherId, call.streamName, function (err, stream, extra) {
+                    if (err || tool.removed) {
+                        return;
+                    }
+                    var participants = Q.getObject("participants", extra) || {};
+                    tool.webrtcParticipants = Object.keys(participants).filter(function (userId) {
+                        return participants[userId].state !== 'left';
+                    });
+                    tool.fillHostsPanel();
+                }, {participants: 100});
+            }, 500);
+            Q.each(['Streams/join', 'Streams/joined', 'Streams/leave', 'Streams/left',
+                'Media/webrtc/joined', 'Media/webrtc/left'], function (i, type) {
+                Q.Streams.Stream.onMessage(call.publisherId, call.streamName, type)
+                .set(refresh, tool);
+            });
+            if (Q.Users.loggedInUserId()) {
+                Q.Streams.retainWith(tool).get(call.publisherId, call.streamName, function (err) {
+                    if (!err) {
+                        this.observe();
+                    }
+                });
+            }
+            tool.fillHostsPanel();
+        },
+
+        /**
+         * Shows an avatar for everyone in the show's call
+         * @method fillHostsPanel
+         */
+        fillHostsPanel: function () {
+            var tool = this;
+            var panel = tool.element.querySelector(".Media_clip_hosts_participants");
+            if (!panel) {
+                return;
+            }
+            var present = {};
+            Q.each(Array.prototype.slice.call(panel.children), function (i, element) {
+                var userId = element.getAttribute('data-userid');
+                if (!userId) {
+                    return;
+                }
+                if (tool.webrtcParticipants.includes(userId)) {
+                    present[userId] = true;
+                } else {
+                    Q.Tool.remove(element, true, true);
+                }
+            });
+            Q.each(tool.webrtcParticipants, function (i, userId) {
+                if (present[userId]) {
+                    return;
+                }
+                var element = Q.Tool.setUpElement('div', 'Users/avatar', {
+                    userId: userId, icon: 80
+                }, null, tool.prefix);
+                element.setAttribute('data-userid', userId);
+                panel.appendChild(element);
+                Q.activate(element);
+            });
+        },
+
         /**
          * Detect whether logged user is host
          * @method isHost

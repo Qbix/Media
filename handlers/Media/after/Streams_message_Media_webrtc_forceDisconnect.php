@@ -14,12 +14,5 @@ function Media_after_Streams_message_Media_webrtc_forceDisconnect($params)
 	|| $stream->getAttribute('isWaitingRoom')) {
 		return;
 	}
-	Media_WebRTC::markRemoved($stream->publisherId, $stream->name, $userId, $message->byUserId);
-	$stream->leave(array('userId' => $userId));
-	Q_Utils::sendToNode(array(
-		"Q/method" => "Media/webrtc/removeParticipant",
-		"publisherId" => $stream->publisherId,
-		"streamName" => $stream->name,
-		"userId" => $userId
-	));
+	Media_WebRTC::removeFromCall($stream->publisherId, $stream->name, $userId, $message->byUserId);
 }

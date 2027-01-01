@@ -148,16 +148,36 @@ module.exports = function(socket, io, expressApp) {
             if (!['auto','mesh','limited'].includes(identity.topology)) return rejectTopology('Unsupported topology');
             if (!limited && identity.topology === 'limited') return rejectTopology('Requested limited topology unavailable');
             if (limited && (!stream.testReadLevel || !stream.testReadLevel('content'))) return rejectTopology('Room access denied');
-            Q.plugins.Streams.Access.SELECT('*').where({
-                publisherId: roomPublisherId,
-                streamName: streamName,
-                ofUserId: socket.userPlatformId
-            }).limit(1).execute(function (err, rows) {
-            if (err || !socket.connected) return;
-            const row = rows && rows[0] && rows[0].fields;
-            // removed from this call: see Media_WebRTC::markRemoved
-            if (row && Number(row.readLevel) === Q.plugins.Streams.READ_LEVEL['see']
-            && Number(row.writeLevel) === 0 && Number(row.adminLevel) === 0) {
+            // removed from this call or one it inherits from, or sent to this
+            // call's waiting room: see Media_WebRTC::markRemoved and markWaiting
+            let parents = [];
+            try {
+                parents = JSON.parse(stream.fields.inheritAccess || '[]').filter(function (p) {
+                    return Array.isArray(p) && String(p[1]).indexOf('Media/webrtc/') === 0;
+                });
+            } catch (e) {}
+            const calls = [[roomPublisherId, streamName]].concat(parents);
+            Promise.all(calls.map(function (call, i) {
+                return new Promise(function (resolve, reject) {
+                    Q.plugins.Streams.Access.SELECT('*').where({
+                        publisherId: call[0],
+                        streamName: call[1],
+                        ofUserId: socket.userPlatformId
+                    }).limit(1).execute(function (err, rows) {
+                        if (err) {
+                            return reject(err);
+                        }
+                        const row = rows && rows[0] && rows[0].fields;
+                        resolve(!!row && (
+                            (Number(row.readLevel) === Q.plugins.Streams.READ_LEVEL['see']
+                            && Number(row.writeLevel) === 0 && Number(row.adminLevel) === 0)
+                            || (i === 0 && Number(row.readLevel) === 0)
+                        ));
+                    });
+                });
+            })).then(function (refusals) {
+            if (!socket.connected) return;
+            if (refusals.indexOf(true) !== -1) {
                 socket.emit('Media/webrtc/removed');
                 return socket.disconnect();
             }
@@ -213,6 +233,9 @@ module.exports = function(socket, io, expressApp) {
                 }
                 
             });            
+            }).catch(function (e) {
+                log('Could not check access', e && e.message);
+                socket.disconnect();
             });
         });
 

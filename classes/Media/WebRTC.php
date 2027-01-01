@@ -312,7 +312,9 @@ abstract class Media_WebRTC
             if (self::isRemoved($publisherId, $streamName, Users::loggedInUser(true)->id)) {
                 throw new Exception("You were removed from this call");
             }
-            if (!$stream->testReadLevel("max")) {
+            // someone sent to the waiting room gets the room, to wait there
+            if (!$stream->testReadLevel("max")
+            && !self::isWaiting($publisherId, $streamName, Users::loggedInUser(true)->id)) {
                 throw new Exception("Access denied");
             }
             if (($stream && $resumeClosed) || ($stream && empty($stream->closedTime))) {
@@ -485,34 +487,54 @@ abstract class Media_WebRTC
     }
 
     /**
-     * Record that a user was removed from a call, by lowering their own access row.
-     * Admitting them again (admitUserToRoom) undoes it.
+     * Removes someone from a call: they can see it exists, and nothing more.
+     * What they had before is remembered, so allowBack() can restore it.
      * @method markRemoved
      * @static
      */
     static function markRemoved($publisherId, $streamName, $userId, $byUserId) {
-        $access = new Streams_Access();
-        $access->publisherId = $publisherId;
-        $access->streamName = $streamName;
-        $access->ofUserId = $userId;
-        if (!$access->retrieve()) {
-            // part of the primary key, so it must not be NULL
-            $access->ofContactLabel = '';
-            $access->ofParticipantRole = '';
+        $access = self::userAccess($publisherId, $streamName, $userId);
+        if ($access && (int)$access->readLevel > Streams::$READ_LEVEL['none']
+        && !self::isRemovedHere($publisherId, $streamName, $userId)) {
+            self::rememberAccess($publisherId, $streamName, $userId, array(
+                (int)$access->readLevel, (int)$access->writeLevel,
+                (int)$access->adminLevel, $access->grantedByUserId
+            ));
         }
-        $access->readLevel = Streams::$READ_LEVEL['see'];
-        $access->writeLevel = Streams::$WRITE_LEVEL['none'];
-        $access->adminLevel = Streams::$ADMIN_LEVEL['none'];
-        $access->grantedByUserId = $byUserId;
-        $access->save();
+        self::setUserAccess($publisherId, $streamName, $userId, array(
+            'readLevel' => Streams::$READ_LEVEL['see'],
+            'writeLevel' => Streams::$WRITE_LEVEL['none'],
+            'adminLevel' => Streams::$ADMIN_LEVEL['none'],
+            'grantedByUserId' => $byUserId
+        ));
     }
 
     /**
-     * Whether the user was removed from this call
-     * @method isRemoved
+     * Stores, or with null forgets, the access someone had before being removed
+     * @method rememberAccess
      * @static
      */
-    static function isRemoved($publisherId, $streamName, $userId) {
+    private static function rememberAccess($publisherId, $streamName, $userId, $levels) {
+        $stream = Streams_Stream::fetch($publisherId, $publisherId, $streamName);
+        if (!$stream) {
+            return;
+        }
+        $all = $stream->getAttribute('removedAccess', array());
+        if ($levels) {
+            $all[$userId] = $levels;
+        } else {
+            unset($all[$userId]);
+        }
+        $stream->setAttribute('removedAccess', $all);
+        $stream->save();
+    }
+
+    /**
+     * Whether someone was removed from this particular call
+     * @method isRemovedHere
+     * @static
+     */
+    static function isRemovedHere($publisherId, $streamName, $userId) {
         $access = new Streams_Access();
         $access->publisherId = $publisherId;
         $access->streamName = $streamName;
@@ -521,6 +543,259 @@ abstract class Media_WebRTC
             && (int)$access->readLevel === Streams::$READ_LEVEL['see']
             && (int)$access->writeLevel === Streams::$WRITE_LEVEL['none']
             && (int)$access->adminLevel === Streams::$ADMIN_LEVEL['none'];
+    }
+
+    /**
+     * Whether someone was removed from this call, or from a call that it
+     * inherits access from (as breakout rooms do)
+     * @method isRemoved
+     * @static
+     */
+    static function isRemoved($publisherId, $streamName, $userId, &$seen = array()) {
+        if (isset($seen["$publisherId\t$streamName"])) {
+            return false;
+        }
+        $seen["$publisherId\t$streamName"] = true;
+        if (self::isRemovedHere($publisherId, $streamName, $userId)) {
+            return true;
+        }
+        $stream = Streams_Stream::fetch($publisherId, $publisherId, $streamName);
+        foreach (self::parentCalls($stream) as $parent) {
+            if (self::isRemoved($parent[0], $parent[1], $userId, $seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The calls that a room belongs under: those it inherits access from,
+     * and for a table of an event's program, the event's room
+     * @method parentCalls
+     * @static
+     * @return {array} of array(publisherId, streamName)
+     */
+    static function parentCalls($stream) {
+        $result = array();
+        if (!$stream) {
+            return $result;
+        }
+        $inherit = json_decode((string)$stream->inheritAccess, true);
+        foreach ((array)$inherit as $parent) {
+            if (is_array($parent) && count($parent) === 2
+            && strpos($parent[1], 'Media/webrtc/') === 0) {
+                $result[] = array($parent[0], $parent[1]);
+            }
+        }
+        return array_merge($result, self::eventRoomsOfTable($stream));
+    }
+
+    /**
+     * The rooms that belong under a call, such as its breakout rooms
+     * @method childCalls
+     * @static
+     * @return {array} of array(publisherId, streamName)
+     */
+    static function childCalls($publisherId, $streamName) {
+        $result = array();
+        $related = Streams_RelatedTo::select()->where(array(
+            'toPublisherId' => $publisherId,
+            'toStreamName' => $streamName
+        ))->ignoreCache()->fetchDbRows();
+        foreach ($related as $r) {
+            if ($r->type === 'Media/webrtc/waitingRoom'
+            || strpos($r->fromStreamName, 'Media/webrtc/') !== 0) {
+                continue;
+            }
+            $child = Streams_Stream::fetch($r->fromPublisherId, $r->fromPublisherId, $r->fromStreamName);
+            if (in_array(array($publisherId, $streamName), self::parentCalls($child))) {
+                $result[] = array($r->fromPublisherId, $r->fromStreamName);
+            }
+        }
+        return array_merge($result, self::programTablesOfRoom($publisherId, $streamName));
+    }
+
+    /**
+     * The room of the event that a program's table is a breakout room of.
+     * Events and their programs come from the Calendars plugin.
+     * @method eventRoomsOfTable
+     * @static
+     * @param {Streams_Stream} $table
+     * @return {array} of array(publisherId, streamName)
+     */
+    protected static function eventRoomsOfTable($table) {
+        $rooms = array();
+        if (!class_exists('Calendars_Program') || !class_exists('Calendars_Online')) {
+            return $rooms;
+        }
+        foreach (self::relationsFrom($table->publisherId, $table->name, Calendars_Program::TABLE_RELATION) as $r) {
+            foreach (self::relationsFrom($r->toPublisherId, $r->toStreamName, Calendars_Program::RELATION) as $p) {
+                $event = Streams_Stream::fetch(null, $p->toPublisherId, $p->toStreamName);
+                $room = $event ? Calendars_Online::room($event) : null;
+                if ($room) {
+                    $rooms[] = array($room->publisherId, $room->name);
+                }
+            }
+        }
+        return $rooms;
+    }
+
+    /**
+     * The tables of the programs of the event that a room belongs to
+     * @method programTablesOfRoom
+     * @static
+     * @return {array} of array(publisherId, streamName)
+     */
+    protected static function programTablesOfRoom($publisherId, $streamName) {
+        $rooms = array();
+        if (!class_exists('Calendars_Program') || !class_exists('Calendars_Online')) {
+            return $rooms;
+        }
+        foreach (self::relationsFrom($publisherId, $streamName, Calendars_Online::ROOM_RELATION) as $r) {
+            $programs = Streams_RelatedTo::select()->where(array(
+                'toPublisherId' => $r->toPublisherId,
+                'toStreamName' => $r->toStreamName,
+                'type' => Calendars_Program::RELATION
+            ))->ignoreCache()->fetchDbRows();
+            foreach ($programs as $p) {
+                $program = Streams_Stream::fetch(null, $p->fromPublisherId, $p->fromStreamName);
+                foreach ($program ? Calendars_Program::tables($program) : array() as $table) {
+                    $rooms[] = array($table['publisherId'], $table['streamName']);
+                }
+            }
+        }
+        return $rooms;
+    }
+
+    protected static function relationsFrom($publisherId, $streamName, $type) {
+        return Streams_RelatedTo::select()->where(array(
+            'fromPublisherId' => $publisherId,
+            'fromStreamName' => $streamName,
+            'type' => $type
+        ))->ignoreCache()->fetchDbRows();
+    }
+
+    /**
+     * Removes someone from a call and from its breakout rooms,
+     * and disconnects them. Check canRemove() first.
+     * @method removeFromCall
+     * @static
+     */
+    static function removeFromCall($publisherId, $streamName, $userId, $byUserId) {
+        $rooms = array(array($publisherId, $streamName));
+        foreach (self::childCalls($publisherId, $streamName) as $child) {
+            // never from their own room, or one where they were already removed
+            if ($userId !== $child[0] && !self::isRemovedHere($child[0], $child[1], $userId)) {
+                $rooms[] = $child;
+            }
+        }
+        foreach ($rooms as $room) {
+            self::markRemoved($room[0], $room[1], $userId, $byUserId);
+            $stream = Streams_Stream::fetch($room[0], $room[0], $room[1]);
+            if ($stream) {
+                $stream->leave(array('userId' => $userId));
+            }
+            Q_Utils::sendToNode(array(
+                "Q/method" => "Media/webrtc/removeParticipant",
+                "publisherId" => $room[0],
+                "streamName" => $room[1],
+                "userId" => $userId
+            ));
+        }
+        // so that letting them back in undoes this removal, and no other
+        $call = Streams_Stream::fetch($publisherId, $publisherId, $streamName);
+        if ($call && count($rooms) > 1) {
+            $all = $call->getAttribute('removedFromRooms', array());
+            $all[$userId] = array_values(array_slice($rooms, 1));
+            $call->setAttribute('removedFromRooms', $all);
+            $call->save();
+        }
+    }
+
+    /**
+     * Sends someone to the waiting room: they need to be admitted again
+     * @method markWaiting
+     * @static
+     */
+    static function markWaiting($publisherId, $streamName, $userId, $byUserId) {
+        self::setUserAccess($publisherId, $streamName, $userId, array(
+            'readLevel' => Streams::$READ_LEVEL['none'],
+            'writeLevel' => Streams::$WRITE_LEVEL['none'],
+            'adminLevel' => Streams::$ADMIN_LEVEL['none'],
+            'grantedByUserId' => $byUserId
+        ));
+    }
+
+    /**
+     * @method isWaiting
+     * @static
+     */
+    static function isWaiting($publisherId, $streamName, $userId) {
+        $access = new Streams_Access();
+        $access->publisherId = $publisherId;
+        $access->streamName = $streamName;
+        $access->ofUserId = $userId;
+        return $access->retrieve()
+            && (int)$access->readLevel === Streams::$READ_LEVEL['none'];
+    }
+
+    /**
+     * Opens (or reopens) the current user's waiting room for a call
+     * @method enterWaitingRoom
+     * @static
+     * @param {Streams_Stream} $webrtcStream
+     * @param {string} $socketId to close the waiting room if they go offline
+     * @return {Streams_Stream} the waiting room
+     */
+    static function enterWaitingRoom($webrtcStream, $socketId) {
+        $userId = Users::loggedInUser(true)->id;
+        $publisherId = $webrtcStream->fields['publisherId'];
+        $waiting = self::getRoomStreamRelatedTo($publisherId, $webrtcStream->fields['name'], $userId, null, 'Media/webrtc/waitingRoom', true);
+        $isNew = !$waiting;
+        if ($isNew) {
+            $waiting = self::createWaitingRoomStream();
+        }
+        $waiting->setAttribute('socketId', $socketId);
+        $waiting->setAttribute('status', 'waiting');
+        $waiting->join(array('subscribed' => true));
+        $waiting->subscribe(array('userId' => $publisherId));
+        if ($isNew) {
+            $waiting->relateTo((object)array(
+                "publisherId" => $publisherId,
+                "name" => $webrtcStream->fields['name']
+            ), 'Media/webrtc/waitingRoom', $publisherId, array(
+                "inheritAccess" => false,
+                "weight" => time(),
+                "skipAccess" => true
+            ));
+        }
+        // the hosts of the call need to see it
+        $inherit = json_decode((string)$waiting->inheritAccess, true);
+        $inherit = is_array($inherit) ? $inherit : array();
+        $parent = array($publisherId, $webrtcStream->fields['name']);
+        if (!in_array($parent, $inherit)) {
+            $inherit[] = $parent;
+        }
+        $waiting->inheritAccess = json_encode($inherit);
+        $waiting->changed();
+        $waiting->save();
+
+        $webrtcStream->post($publisherId, array('type' => 'Media/webrtc/waitingRooom'));
+
+        // if they close the tab, close the waiting room
+        Q_Utils::sendToNode(array(
+            "Q/method" => "Users/addEventListener",
+            "socketId" => $socketId,
+            "userId" => $userId,
+            "eventName" => 'disconnect',
+            "handlerToExecute" => 'Media/webrtc',
+            "data" => array(
+                "cmd" => 'closeStream',
+                "publisherId" => $waiting->fields['publisherId'],
+                "streamName" => $waiting->fields['name']
+            )
+        ));
+        return $waiting;
     }
 
     /**
@@ -555,7 +830,7 @@ abstract class Media_WebRTC
     static function allowBack($publisherId, $streamName, $byUserId, $userId) {
         $rank = self::rank($publisherId, $streamName, $byUserId);
         if ($rank < Streams::$ADMIN_LEVEL['manage']
-        || !self::isRemoved($publisherId, $streamName, $userId)) {
+        || !self::isRemovedHere($publisherId, $streamName, $userId)) {
             throw new Users_Exception_NotAuthorized();
         }
         $access = new Streams_Access();
@@ -567,7 +842,89 @@ abstract class Media_WebRTC
         && $rank < self::rank($publisherId, $streamName, $access->grantedByUserId)) {
             throw new Users_Exception_NotAuthorized();
         }
-        $access->remove();
+        self::restoreAccess($publisherId, $streamName, $userId);
+        $stream = Streams_Stream::fetch($publisherId, $publisherId, $streamName);
+        $rooms = $stream->getAttribute('removedFromRooms', array());
+        if (!empty($rooms[$userId])) {
+            foreach ($rooms[$userId] as $room) {
+                if (self::isRemovedHere($room[0], $room[1], $userId)) {
+                    self::restoreAccess($room[0], $room[1], $userId);
+                }
+            }
+            unset($rooms[$userId]);
+            $stream->setAttribute('removedFromRooms', $rooms);
+            $stream->save();
+        }
+    }
+
+    /**
+     * Puts back the access that someone had before being removed
+     * @method restoreAccess
+     * @static
+     */
+    private static function restoreAccess($publisherId, $streamName, $userId) {
+        $stream = Streams_Stream::fetch($publisherId, $publisherId, $streamName);
+        $previous = Q::ifset($stream->getAttribute('removedAccess', array()), $userId, null);
+        if (!$previous) {
+            self::removeUserAccess($publisherId, $streamName, $userId);
+            return;
+        }
+        self::setUserAccess($publisherId, $streamName, $userId, array(
+            'readLevel' => $previous[0],
+            'writeLevel' => $previous[1],
+            'adminLevel' => $previous[2],
+            'grantedByUserId' => $previous[3]
+        ));
+        self::rememberAccess($publisherId, $streamName, $userId, null);
+    }
+
+    /**
+     * The access row for one person on a stream, or null
+     * @method userAccess
+     * @static
+     */
+    static function userAccess($publisherId, $streamName, $userId) {
+        $access = new Streams_Access();
+        $access->publisherId = $publisherId;
+        $access->streamName = $streamName;
+        $access->ofUserId = $userId;
+        return $access->retrieve() ? $access : null;
+    }
+
+    /**
+     * Creates or changes the access row for one person on a stream.
+     * Rows are updated by a query on these three columns, because saving a
+     * retrieved row whose other key columns are NULL changes nothing.
+     * @method setUserAccess
+     * @static
+     */
+    static function setUserAccess($publisherId, $streamName, $userId, $fields) {
+        $where = array(
+            'publisherId' => $publisherId,
+            'streamName' => $streamName,
+            'ofUserId' => $userId
+        );
+        if (self::userAccess($publisherId, $streamName, $userId)) {
+            Streams_Access::update()->set($fields)->where($where)->execute();
+            return;
+        }
+        $access = new Streams_Access(array_merge($where, $fields));
+        // part of the primary key, so they must not be NULL
+        $access->ofContactLabel = '';
+        $access->ofParticipantRole = '';
+        $access->save();
+    }
+
+    /**
+     * @method removeUserAccess
+     * @static
+     */
+    static function removeUserAccess($publisherId, $streamName, $userId) {
+        Streams_Access::delete()->where(array(
+            'publisherId' => $publisherId,
+            'streamName' => $streamName,
+            'ofUserId' => $userId
+        ))->execute();
     }
 
     /**
@@ -589,18 +946,11 @@ abstract class Media_WebRTC
             throw new Exception("Admin's permissions/access cannot be changed");
         }
 
-        $access = new Streams_Access();
-        $access->publisherId = $publisherId;
-        $access->streamName = $streamName;
-        $access->ofUserId = $userIdToAdmit;
-        if (!$access->retrieve()) {
-            $access->ofContactLabel = '';
-            $access->ofParticipantRole = '';
-        }
-        $access->readLevel = Streams::$READ_LEVEL['max'];
-        $access->writeLevel = Streams::$WRITE_LEVEL['relate'];
-        $access->adminLevel = Streams::$ADMIN_LEVEL['invite'];
-        $access->save();
+        self::setUserAccess($publisherId, $streamName, $userIdToAdmit, array(
+            'readLevel' => Streams::$READ_LEVEL['max'],
+            'writeLevel' => Streams::$WRITE_LEVEL['relate'],
+            'adminLevel' => Streams::$ADMIN_LEVEL['invite']
+        ));
 
         if ($waitingRoomStreamName) {
             $waitingRoomStream = Streams_Stream::fetch($userIdToAdmit, $userIdToAdmit, $waitingRoomStreamName);
@@ -637,14 +987,7 @@ abstract class Media_WebRTC
             throw new Exception("Admin's permissions/access cannot be changed");
         }
 
-        $access = new Streams_Access();
-        $access->publisherId = $publisherId;
-        $access->streamName = $streamName;
-        $access->ofUserId = $userId;
-        if($access->retrieve()){
-            $access->readLevel = Streams::$READ_LEVEL['none'];
-            $access->save();
-        }
+        self::markWaiting($publisherId, $streamName, $userId, Users::loggedInUser(true)->id);
 
         $signalingServer = self::getSignalingSocketServerAddress();
 
