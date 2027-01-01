@@ -7682,7 +7682,6 @@
                         "{{Media}}/js/tools/webrtc/DirectedTransport.js",
                         "{{Media}}/js/tools/webrtc/app.js",
                         "{{Media}}/js/tools/webrtc/HackTimer.js",
-                        "https://accounts.google.com/gsi/client",
                     ], function () {
                         import(Q.url('{{Media}}/js/tools/webrtc/mediabunny.js')).then((Mediabunny) => {
                             Media.WebRTC.Mediabunny = Mediabunny;
